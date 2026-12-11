@@ -605,6 +605,49 @@ struct QueueTests {
         #expect(state.items.allSatisfy { if case .error = $0.status { true } else { false } })
     }
 
+    /// An archive that's done or failed, queued again, extracts again, in place of what it was;
+    /// one waiting or extracting isn't queued twice.
+    @Test
+    func queuesAnArchiveAgainOnceItsDone() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let calls = Mutex([String: Int]())
+        let state = ArchivesState(
+            store: try Self.store(in: folder), limit: 1,
+            extract: { url, _, _ in
+                let name = url.lastPathComponent
+                let call = calls.withLock { calls in
+                    calls[name, default: 0] += 1
+                    return calls[name, default: 0]
+                }
+                if name == "slow.zip" {
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                return name == "failing.zip" && call == 1
+                    ? .failure(.archive(.encrypted)) : .success(url.deletingPathExtension())
+            })
+        let failing = folder.appending(path: "failing.zip")
+        let slow = folder.appending(path: "slow.zip")
+
+        state.enqueue(failing)
+        try await Self.wait { state.hasCompleted }
+        #expect(state.hasErrors)
+
+        state.enqueue(slow)
+        state.enqueue(failing)
+        // Extracting, and waiting.
+        state.enqueue(slow)
+        state.enqueue(failing)
+        #expect(state.items.map(\.url) == [slow, failing])
+        #expect(state.items.map(\.status) == [.extracting, .pending])
+
+        try await Self.wait { state.hasCompleted }
+        #expect(!state.hasErrors)
+        #expect(calls.withLock { $0 } == ["failing.zip": 2, "slow.zip": 1])
+    }
+
     /// Waits up to 10 seconds for `condition`.
     static func wait(for condition: () -> Bool) async throws {
         let clock = ContinuousClock()

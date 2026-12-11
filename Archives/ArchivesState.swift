@@ -106,15 +106,21 @@ class ArchivesState {
         }
     }
 
-    /// Queues the archive at `url`, unless the queue is stopping, as the app quits. The app
+    /// Queues the archive at `url`, unless the queue is stopping, as the app quits. One waiting
+    /// or extracting isn't queued twice; one that's done or failed is queued again, in place of
+    /// what it was, as it may have been downloaded again, or what it extracted removed. The app
     /// doesn't quit while it extracts: a wait to quit is cancelled.
     func enqueue(_ url: URL) {
         guard !isStopping else { return }
         guard ArchiveRegistry.isSupported(url: url) else { return }
-        guard !items.contains(where: { $0.url == url }) else { return }
+        let isQueued = items.contains {
+            $0.url == url && ($0.status == .pending || $0.status == .extracting)
+        }
+        guard !isQueued else { return }
 
         quitting?.cancel()
         quitting = nil
+        items.removeAll { $0.url == url }
         items.append(ArchiveItem(url: url, status: .pending))
         processQueue()
     }
@@ -176,7 +182,7 @@ class ArchivesState {
             let result = await extract(url, deleteAfterExtraction, folderForSingleFile)
             tasks[id] = nil
 
-            if let currentIndex = items.firstIndex(where: { $0.url == url }) {
+            if let currentIndex = items.firstIndex(where: { $0.id == id }) {
                 switch result {
                     case .success(let destination):
                         items[currentIndex].status = .success(destination: destination.path)

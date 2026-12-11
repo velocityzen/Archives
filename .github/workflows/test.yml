@@ -1,0 +1,60 @@
+# ArchiveKit's tests, Hegel's properties among them, and the app's, on the
+# macOS Archives needs, 27, with Xcode 27.2: ArchiveKit extracts with the
+# libarchive macOS ships, so they run against the one that ships with it. On
+# pull requests, on main, and by hand.
+#
+# Hegel takes its ci profile on a CI server: the same inputs every run, and no
+# database kept. New inputs come from runs on a Mac with HEGEL_TEST_CASES set.
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zizmor:
+    name: zizmor
+    permissions:
+      contents: read
+    uses: velocityzen/actions/.github/workflows/zizmor.yml@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+
+  test:
+    name: Test on macOS 27
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
+          sw_vers
+
+      - name: ArchiveKit
+        run: swift test --package-path ArchiveKit
+
+      # Signed ad hoc: the runner has no certificate, and nothing built here
+      # is shipped.
+      - name: Archives
+        run: |
+          xcodebuild test \
+            -project Archives.xcodeproj \
+            -scheme Archives \
+            -destination 'platform=macOS' \
+            -only-testing:ArchivesTests \
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM=

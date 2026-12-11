@@ -34,13 +34,26 @@ class ArchivesState {
 
     @ObservationIgnored private let limit: Int
     @ObservationIgnored private let extract: Extract
+    @ObservationIgnored private let quitDelay: Duration
+    @ObservationIgnored private let terminate: @MainActor () -> Void
     private var extracting = 0
+    /// Each extraction's task, by its item, so stopping can cancel it.
+    @ObservationIgnored private var tasks: [ArchiveItem.ID: Task<Void, Never>] = [:]
+    /// The wait before the app quits once its extractions are done, which an archive queued
+    /// meanwhile cancels.
+    @ObservationIgnored private var quitting: Task<Void, Never>?
+    /// Called once every extraction has stopped, when the queue was stopped: nothing more starts.
+    @ObservationIgnored private var stopped: (@MainActor () -> Void)?
+    @ObservationIgnored private var isStopping = false
 
     /// A queue that reads its settings from `store`, the app's by default, extracts up to
-    /// `limit` archives at once, and extracts each with `extract`.
+    /// `limit` archives at once, and extracts each with `extract`. With "Quit app" on, it calls
+    /// `terminate` `quitDelay` after its archives are all extracted.
     init(
         store: UserDefaults? = nil,
         limit: Int = ArchivesState.extractionLimit,
+        quitDelay: Duration = .seconds(3),
+        terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) },
         extract: @escaping Extract = { url, deleteAfterExtraction, folderForSingleFile in
             await extractArchive(
                 at: url, deleteAfterExtraction: deleteAfterExtraction, folderForSingleFile: folderForSingleFile)
@@ -50,6 +63,8 @@ class ArchivesState {
         _quitAfterExtraction = AppStorage(Preferences.quitAfterExtraction, store: store)
         _folderForSingleFile = AppStorage(Preferences.folderForSingleFile, store: store)
         self.limit = max(1, limit)
+        self.quitDelay = quitDelay
+        self.terminate = terminate
         self.extract = extract
     }
 
@@ -64,6 +79,11 @@ class ArchivesState {
 
     var pendingCount: Int {
         items.filter { $0.status == .pending }.count
+    }
+
+    /// Whether an archive is extracting or waiting to.
+    var isExtracting: Bool {
+        extracting > 0 || items.contains { $0.status == .pending }
     }
 
     var hasMutliple: Bool {
@@ -86,10 +106,15 @@ class ArchivesState {
         }
     }
 
+    /// Queues the archive at `url`, unless the queue is stopping, as the app quits. The app
+    /// doesn't quit while it extracts: a wait to quit is cancelled.
     func enqueue(_ url: URL) {
+        guard !isStopping else { return }
         guard ArchiveRegistry.isSupported(url: url) else { return }
         guard !items.contains(where: { $0.url == url }) else { return }
 
+        quitting?.cancel()
+        quitting = nil
         items.append(ArchiveItem(url: url, status: .pending))
         processQueue()
     }
@@ -100,13 +125,41 @@ class ArchivesState {
         }
     }
 
+    /// Stops the queue, as the app quits: what's waiting isn't extracted, and what's extracting
+    /// is cancelled, which keeps what it extracted so far and the archive. `done` is called once
+    /// every extraction has ended, and its helper with it, having quarantined what it wrote.
+    func stop(then done: @escaping @MainActor () -> Void) {
+        isStopping = true
+        quitting?.cancel()
+        quitting = nil
+        for index in items.indices where items[index].status == .pending {
+            items[index].status = .error("Not extracted, as the app quit.")
+        }
+        guard extracting > 0 else {
+            done()
+            return
+        }
+        stopped = done
+        for task in tasks.values {
+            task.cancel()
+        }
+    }
+
     /// Starts the archives waiting, as many as the limit leaves room for, and once none is
     /// waiting or extracting, is done.
     private func processQueue() {
-        while extracting < limit, let index = items.firstIndex(where: { $0.status == .pending }) {
+        while !isStopping, extracting < limit,
+            let index = items.firstIndex(where: { $0.status == .pending })
+        {
             start(at: index)
         }
-        if extracting == 0 {
+        guard extracting == 0 else {
+            return
+        }
+        if isStopping {
+            stopped?()
+            stopped = nil
+        } else {
             didProcessQueue()
         }
     }
@@ -115,11 +168,13 @@ class ArchivesState {
         items[index].status = .extracting
         extracting += 1
 
+        let id = items[index].id
         let url = items[index].url
         let deleteAfterExtraction = deleteAfterExtraction
         let folderForSingleFile = folderForSingleFile
-        Task {
+        tasks[id] = Task {
             let result = await extract(url, deleteAfterExtraction, folderForSingleFile)
+            tasks[id] = nil
 
             if let currentIndex = items.firstIndex(where: { $0.url == url }) {
                 switch result {
@@ -141,14 +196,26 @@ class ArchivesState {
         }
     }
 
+    /// Whether the app quits once its extractions are done: they all succeeded, and Settings,
+    /// where "Quit app" may be turned off, isn't open.
+    private var shouldQuit: Bool {
+        quitAfterExtraction && extracting == 0 && hasCompleted && !hasErrors
+            && !isSettingsWindowOpen
+    }
+
+    /// Quits the app after a wait, which an archive queued meanwhile cancels, if it still should.
     private func didProcessQueue() {
-        guard quitAfterExtraction && hasCompleted && !hasErrors && !isSettingsWindowOpen else {
+        guard shouldQuit else {
             return
         }
 
-        Task {
-            try? await Task.sleep(for: .seconds(3))
-            NSApplication.shared.terminate(nil)
+        quitting?.cancel()
+        quitting = Task {
+            try? await Task.sleep(for: quitDelay)
+            guard !Task.isCancelled, shouldQuit else {
+                return
+            }
+            terminate()
         }
     }
 }

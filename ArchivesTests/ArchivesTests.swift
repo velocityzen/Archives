@@ -507,12 +507,14 @@ struct QueueTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let running = Mutex((now: 0, most: 0))
-        let state = ArchivesState(store: try Self.store(in: folder), limit: limit) { url, _, _ in
-            running.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
-            try? await Task.sleep(for: .milliseconds(50))
-            running.withLock { $0.now -= 1 }
-            return .success(url.deletingPathExtension())
-        }
+        let state = ArchivesState(
+            store: try Self.store(in: folder), limit: limit,
+            extract: { url, _, _ in
+                running.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+                try? await Task.sleep(for: .milliseconds(50))
+                running.withLock { $0.now -= 1 }
+                return .success(url.deletingPathExtension())
+            })
 
         state.enqueue((0..<10).map { folder.appending(path: "archive \($0).zip") })
         let clock = ContinuousClock()
@@ -525,6 +527,92 @@ struct QueueTests {
         #expect(state.items.count == 10)
         #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
         #expect(running.withLock { $0.most } == limit)
+    }
+
+    /// With "Quit app" on, an archive queued while the app waits to quit is extracted whole:
+    /// the app quits only once it's done, and once.
+    @Test
+    func quitsOnlyOnceEveryArchiveIsExtracted() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try Self.store(in: folder)
+        store.set(true, forKey: Preferences.quitAfterExtraction.key)
+        let quits = Mutex(0)
+        let state = ArchivesState(
+            store: store, quitDelay: .milliseconds(200), terminate: { quits.withLock { $0 += 1 } },
+            extract: { url, _, _ in
+                if url.lastPathComponent == "second.zip" {
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                return .success(url.deletingPathExtension())
+            })
+
+        state.enqueue(folder.appending(path: "first.zip"))
+        try await Self.wait { state.hasCompleted }
+        // While the app waits to quit.
+        try await Task.sleep(for: .milliseconds(50))
+        state.enqueue(folder.appending(path: "second.zip"))
+        // Past when it would have quit, while the second extracts.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(quits.withLock { $0 } == 0)
+        #expect(state.items.last?.status == .extracting)
+
+        try await Self.wait { quits.withLock { $0 } > 0 }
+        #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(quits.withLock { $0 } == 1)
+    }
+
+    /// Stopping, as the app quits, cancels what's extracting, starts nothing more, and says it's
+    /// done once every extraction has ended.
+    @Test
+    func stopsWhenTheAppQuits() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let started = Mutex(0)
+        let ended = Mutex(0)
+        let state = ArchivesState(
+            store: try Self.store(in: folder), limit: 2,
+            extract: { url, _, _ in
+                started.withLock { $0 += 1 }
+                defer { ended.withLock { $0 += 1 } }
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                    return .success(url.deletingPathExtension())
+                } catch {
+                    return .failure(.archive(.cancelled))
+                }
+            })
+
+        state.enqueue((0..<4).map { folder.appending(path: "archive \($0).zip") })
+        try await Self.wait { started.withLock { $0 } == 2 }
+        #expect(state.isExtracting)
+        let stopped = Mutex(false)
+        state.stop {
+            stopped.withLock { $0 = true }
+        }
+        state.enqueue(folder.appending(path: "later.zip"))
+        try await Self.wait { stopped.withLock { $0 } }
+
+        #expect(ended.withLock { $0 } == 2)
+        #expect(started.withLock { $0 } == 2)
+        #expect(!state.isExtracting)
+        #expect(state.items.count == 4)
+        #expect(state.items.allSatisfy { if case .error = $0.status { true } else { false } })
+    }
+
+    /// Waits up to 10 seconds for `condition`.
+    static func wait(for condition: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        while !condition(), clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition())
     }
 
     /// The limit is one fewer than the Mac's active cores, and at least one.

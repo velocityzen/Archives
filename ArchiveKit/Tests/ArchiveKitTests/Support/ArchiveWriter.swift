@@ -20,6 +20,8 @@ struct Entry: Hashable, Sendable, CustomStringConvertible {
     var permissions: Int? = nil
     /// Seconds since 1970 it was made at, which `paxFull` keeps when it's before `modified`.
     var created: Int? = nil
+    /// Extended attributes the archive carries for it, by name, which pax keeps.
+    var attributes: [String: [UInt8]] = [:]
 
     var description: String {
         let time = (modified.map { " @\($0)" } ?? "") + (permissions.map { " " + String($0, radix: 8) } ?? "")
@@ -120,6 +122,11 @@ enum ArchiveWriter {
             }
             if let created = spec.created {
                 archive_entry_set_birthtime(entry, created, 0)
+            }
+            for (name, value) in spec.attributes.sorted(by: { $0.key < $1.key }) {
+                value.withUnsafeBytes { bytes in
+                    archive_entry_xattr_add_entry(entry, name, bytes.baseAddress, bytes.count)
+                }
             }
             switch spec.kind {
                 case .file(let bytes, let executable):

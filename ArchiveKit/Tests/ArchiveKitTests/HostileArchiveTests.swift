@@ -293,6 +293,42 @@ struct QuarantineTests {
         }
     }
 
+    /// A file gets the archive's quarantine, whatever quarantine the archive carries for it: in
+    /// its AppleDouble metadata, which libarchive restores after it sets a file's attributes,
+    /// or as an attribute of the file's, which isn't restored, as none the archive carries is.
+    @Test
+    func replacesAQuarantineTheArchiveCarries() async throws {
+        let sandbox = Sandbox()
+        let carried = "0001;5f5e1000;Archive;"
+        // AppleDouble metadata with another quarantine in it, as copyfile packs a file's.
+        let described = sandbox.file("described")
+        let packed = sandbox.file("described.metadata")
+        FileManager.default.createFile(atPath: described.path, contents: Data())
+        Disk.setQuarantine(carried, on: described)
+        try #require(
+            copyfile(described.path, packed.path, nil, copyfile_flags_t(COPYFILE_PACK | COPYFILE_XATTR)) == 0)
+        let archive = sandbox.file("download.tar")
+        try ArchiveWriter.write(
+            [
+                Entry(path: "._described", kind: .file(Array(try Data(contentsOf: packed)))),
+                Entry(path: "described", kind: .file(Array("1".utf8))),
+                Entry(
+                    path: "carrying", kind: .file(Array("2".utf8)),
+                    attributes: ["com.apple.quarantine": Array(carried.utf8), "com.example.carried": Array("x".utf8)]),
+            ],
+            format: .pax, to: archive)
+        Disk.setQuarantine(Self.value, on: archive)
+
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
+
+        #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["carrying", "described"])
+        for path in ["described", "carrying"] {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) == Array(Self.value.utf8), "\(path)")
+        }
+        let carrying = sandbox.destination.appendingPathComponent("carrying").path
+        #expect(getxattr(carrying, "com.example.carried", nil, 0, 0, XATTR_NOFOLLOW) < 0)
+    }
+
     /// A compressed file's output is quarantined as the file is.
     @Test
     func quarantinesACompressedFile() async throws {

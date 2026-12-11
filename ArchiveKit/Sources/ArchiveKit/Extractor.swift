@@ -87,9 +87,6 @@ struct Extraction {
     /// Called between entries and blocks of data: what a process extracting tells the app
     /// it's alive by.
     var onProgress: () -> Void = {}
-    /// Whether the process is this extraction's alone, as a helper's is, whose working
-    /// directory Finish may change.
-    var ownsProcess = false
 
     func run() -> Result<Void, ArchiveError> {
         Self.started.add(1, ordering: .relaxed)
@@ -97,13 +94,17 @@ struct Extraction {
             LibArchive.checkVersion()
                 .flatMap { realDestination() }
                 .flatMap { root in
+                    let quarantine = Quarantine.read(source)
                     var extracted = Set<String>()
+                    var quarantined = Set<String>()
                     var folders: [String: Folder] = [:]
-                    let copied = copyEntries(into: root, recording: &extracted, folders: &folders)
+                    let copied = copyEntries(
+                        into: root, quarantine: quarantine, recording: &extracted, quarantined: &quarantined,
+                        folders: &folders)
                     // Finished either way: a failure leaves what was extracted before it.
                     let finished = Finish.apply(
-                        quarantine: Quarantine.read(source), folders: folders, to: extracted, under: root,
-                        changingDirectory: ownsProcess)
+                        quarantine: quarantine, folders: folders, to: extracted, quarantinedFiles: quarantined,
+                        under: root)
                     return copied.flatMap { finished }
                 }
         }
@@ -128,10 +129,14 @@ struct Extraction {
     }
 
     /// Writes every entry under `root`, recording each one's path in `extracted`, and each
-    /// folder entry's mode and times in `folders`, by its path.
+    /// folder entry's mode and times in `folders`, by its path. A file that libarchive gave
+    /// `quarantine` moves from `extracted` to `quarantined`: Finish has only the folders it's in
+    /// left to quarantine.
     private func copyEntries(
         into root: String,
+        quarantine: [UInt8]?,
         recording extracted: inout Set<String>,
+        quarantined: inout Set<String>,
         folders: inout [String: Folder]
     ) -> Result<Void, ArchiveError> {
         let handles = LibArchive.reader(source, layout: format.layout)
@@ -165,7 +170,13 @@ struct Extraction {
                             hardlinks = linking
                             return link(entry, from: reader, at: relative, to: target, with: linking)
                         }
-                        return write(entry, from: reader, to: writer, path: relative)
+                        return write(entry, from: reader, to: writer, path: relative, quarantine: quarantine)
+                            .map { quarantinedHere in
+                                if quarantinedHere {
+                                    extracted.remove(relative)
+                                    quarantined.insert(relative)
+                                }
+                            }
                     }
             }
 
@@ -227,21 +238,44 @@ struct Extraction {
                 )
                 archive_entry_set_filetype(entry, UInt32(S_IFREG))
                 archive_entry_set_perm(entry, 0o644)
-                archive_entry_set_pathname_utf8(entry, root + "/" + name)
+                Self.setPathname(of: entry, to: name, under: root)
                 return .success(Placed(path: name, hardlink: nil))
 
             case .archive:
-                return LibArchive.pathname(entry)
-                    .flatMap(EntryPath.relative)
+                // Read where libarchive keeps it, which setting the path frees.
+                guard let name = archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry) else {
+                    return .failure(.unreadable("The archive has an entry without a name."))
+                }
+                let bytes = UnsafeBufferPointer(
+                    start: UnsafeRawPointer(name).assumingMemoryBound(to: UInt8.self), count: strlen(name))
+                return EntryPath.relative(bytes)
                     .flatMap { relative in
                         guard let relative else {
                             return .success(nil)
                         }
                         return hardlinkTarget(entry).map { target in
-                            archive_entry_set_pathname_utf8(entry, root + "/" + relative)
+                            Self.setPathname(of: entry, to: relative, under: root)
                             return Placed(path: relative, hardlink: target)
                         }
                     }
+        }
+    }
+
+    /// Gives the entry the path `relative` under `root`, made where it's passed rather than in
+    /// a string of its own.
+    private static func setPathname(of entry: OpaquePointer, to relative: String, under root: String) {
+        var root = root
+        var relative = relative
+        root.withUTF8 { root in
+            relative.withUTF8 { relative in
+                withUnsafeTemporaryAllocation(of: UInt8.self, capacity: root.count + relative.count + 2) { path in
+                    _ = UnsafeMutableBufferPointer(rebasing: path[..<root.count]).initialize(from: root)
+                    path[root.count] = UInt8(ascii: "/")
+                    _ = UnsafeMutableBufferPointer(rebasing: path[(root.count + 1)...]).initialize(from: relative)
+                    path[root.count + 1 + relative.count] = 0
+                    path.withMemoryRebound(to: CChar.self) { archive_entry_set_pathname_utf8(entry, $0.baseAddress) }
+                }
+            }
         }
     }
 
@@ -316,12 +350,32 @@ struct Extraction {
         return .success(())
     }
 
+    /// Writes the entry with libarchive, and returns whether it gave the entry `quarantine`.
+    ///
+    /// libarchive sets an entry's extended attributes while it has the file open, in the one
+    /// call fsetxattr makes, where Finish would open the file again. A file gets only the
+    /// quarantine, never what the archive carries. A file with Mac metadata doesn't get it
+    /// here: libarchive restores the metadata after the attributes, and an archive's metadata
+    /// can carry a quarantine of its own, which only Finish, coming after, replaces. Neither
+    /// does a file libarchive warns about: the warning may be the quarantine's failing.
     private func write(
         _ entry: OpaquePointer,
         from reader: OpaquePointer,
         to writer: OpaquePointer,
-        path: String
-    ) -> Result<Void, ArchiveError> {
+        path: String,
+        quarantine: [UInt8]?
+    ) -> Result<Bool, ArchiveError> {
+        archive_entry_xattr_clear(entry)
+        var metadataSize = 0
+        let quarantining =
+            quarantine != nil && archive_entry_filetype(entry) == mode_t(S_IFREG)
+            && (archive_entry_mac_metadata(entry, &metadataSize) == nil || metadataSize == 0)
+        if quarantining, let quarantine {
+            quarantine.withUnsafeBytes { value in
+                archive_entry_xattr_add_entry(entry, Quarantine.attribute, value.baseAddress, value.count)
+            }
+        }
+
         guard LibArchive.writeHeader(writer, entry) >= ARCHIVE_WARN else {
             return .failure(LibArchive.writeFailure(writer, path: path))
         }
@@ -349,10 +403,11 @@ struct Extraction {
             }
         }
 
-        guard archive_write_finish_entry(writer) >= ARCHIVE_WARN else {
+        let finished = archive_write_finish_entry(writer)
+        guard finished >= ARCHIVE_WARN else {
             return .failure(LibArchive.writeFailure(writer, path: path))
         }
-        return .success(())
+        return .success(quarantining && finished == ARCHIVE_OK)
     }
 }
 

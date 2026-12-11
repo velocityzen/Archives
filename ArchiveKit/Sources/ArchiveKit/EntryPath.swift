@@ -9,20 +9,66 @@ public enum EntryPath {
     /// `Character`: a `/` followed by a combining mark is one `Character`, but still a
     /// separator on disk.
     public static func relative(_ path: String) -> Result<String?, ArchiveError> {
-        let slash = UInt8(ascii: "/")
-        let dot = UInt8(ascii: ".")
-        let components = path.utf8
-            .split(separator: slash, omittingEmptySubsequences: true)
-            .filter { !$0.elementsEqual([dot]) }
+        var path = path
+        return path.withUTF8 { relative($0) }
+    }
 
-        guard !components.contains(where: { $0.elementsEqual([dot, dot]) }) else {
-            return .failure(.unsafePath(path))
+    /// The relative path of the path in `bytes`, UTF-8 as libarchive gives it, made in one
+    /// string: see ``relative(_:)-swift.type.method``.
+    static func relative(_ bytes: UnsafeBufferPointer<UInt8>) -> Result<String?, ArchiveError> {
+        // What's kept: how many components, and their bytes.
+        var components = 0
+        var kept = 0
+        var unsafe = false
+        forEachComponent(of: bytes) { component in
+            if component.count == 2, component[component.startIndex] == dot, component[component.startIndex + 1] == dot {
+                unsafe = true
+            } else if !(component.count == 1 && component[component.startIndex] == dot) {
+                components += 1
+                kept += component.count
+            }
         }
-        guard !components.isEmpty else {
+        guard !unsafe else {
+            return .failure(.unsafePath(String(decoding: bytes, as: UTF8.self)))
+        }
+        guard components > 0 else {
             return .success(nil)
         }
-        // Split at an ASCII byte, each component is whole UTF-8, and so is their join.
-        let bytes = Array(components.joined(separator: [slash]))
-        return .success(String(decoding: bytes, as: UTF8.self))
+        // Split at an ASCII byte, each component is whole UTF-8, and so is their join; the
+        // string repairs what isn't UTF-8, as decoding it does.
+        return .success(
+            String(unsafeUninitializedCapacity: kept + components - 1) { joined in
+                var written = 0
+                forEachComponent(of: bytes) { component in
+                    guard !(component.count == 1 && component[component.startIndex] == dot) else {
+                        return
+                    }
+                    if written > 0 {
+                        joined[written] = slash
+                        written += 1
+                    }
+                    _ = UnsafeMutableBufferPointer(rebasing: joined[written..<(written + component.count)])
+                        .initialize(from: component)
+                    written += component.count
+                }
+                return written
+            })
+    }
+
+    private static let slash = UInt8(ascii: "/")
+    private static let dot = UInt8(ascii: ".")
+
+    /// Calls `body` with each component of `bytes` that isn't empty, in order.
+    private static func forEachComponent(
+        of bytes: UnsafeBufferPointer<UInt8>, _ body: (Slice<UnsafeBufferPointer<UInt8>>) -> Void
+    ) {
+        var start = bytes.startIndex
+        while start < bytes.endIndex {
+            let end = bytes[start...].firstIndex(of: slash) ?? bytes.endIndex
+            if end > start {
+                body(bytes[start..<end])
+            }
+            start = end + 1
+        }
     }
 }

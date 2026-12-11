@@ -91,21 +91,21 @@ struct Folder: Sendable {
 /// only when they can read it: an item without read and write for its owner, or a folder its
 /// owner can't enter, gets them while it's finished, and then its mode, or its entry's.
 ///
-/// An item is quarantined through a descriptor of it: openat, fsetxattr and close. A process
-/// that's this extraction's alone, as a helper's is, lets Finish set its working directory
-/// with `changingDirectory`: an item it doesn't enter is then quarantined by its name in its
-/// folder, in the one call setxattr makes, and the process goes back to the directory it was in
-/// when Finish is done. A process that's anyone else's keeps its working directory: other
-/// threads read relative paths from it.
+/// An item is quarantined through a descriptor of it: openat, fsetxattr and close. Most files
+/// aren't Finish's to quarantine: libarchive gave them the quarantine while it had them open,
+/// see ``Extraction``. Those are in `quarantinedFiles`, and only the folders they're in are
+/// Finish's.
 enum Finish {
     static func apply(
         quarantine: [UInt8]?,
         folders: [String: Folder],
         to extracted: Set<String>,
-        under root: String,
-        changingDirectory: Bool = false
+        quarantinedFiles: Set<String> = [],
+        under root: String
     ) -> Result<Void, ArchiveError> {
-        let names = Names(quarantine == nil ? [] : extracted, folders: folders)
+        let names =
+            quarantine == nil
+            ? Names([], folders: folders) : Names(extracted, inside: quarantinedFiles, folders: folders)
         guard quarantine != nil || !names.isEmpty else {
             return .success(())
         }
@@ -121,17 +121,12 @@ enum Finish {
                 return .failure(.unquarantined(path: root, errno: errno))
             }
         }
-        let walk = Walk(
-            quarantine: quarantine, directory: changingDirectory && quarantine != nil ? WorkingDirectory() : nil)
-        defer { walk.directory?.restore() }
-        return walk.finish(names, in: folder, at: { root })
+        return Walk(quarantine: quarantine).finish(names, in: folder, at: { root })
     }
 }
 
 private struct Walk {
     let quarantine: [UInt8]?
-    /// The process's working directory, when Finish may change it.
-    let directory: WorkingDirectory?
 
     /// Finishes what `names` holds in `folder`, whose path `path` gives, for messages.
     func finish(_ names: Names, in folder: Int32, at path: () -> String) -> Result<Void, ArchiveError> {
@@ -173,22 +168,13 @@ private struct Walk {
                 }
                 current = mode | needed
             }
-            let opened: Result<Void, ArchiveError>
-            if !entering, let quarantine, let directory {
-                opened =
-                    directory.quarantine(name, in: folder, with: quarantine) == 0
-                    ? .success(()) : .failure(.unquarantined(path: path(), errno: errno))
-            } else {
-                opened = withItem(name, in: folder, at: path) { item in
-                    if let quarantine {
-                        guard fsetxattr(item, Quarantine.attribute, quarantine, quarantine.count, 0, 0) == 0 else {
-                            return .failure(.unquarantined(path: path(), errno: errno))
-                        }
+            let opened = withItem(name, in: folder, at: path) { item in
+                if let quarantine {
+                    guard fsetxattr(item, Quarantine.attribute, quarantine, quarantine.count, 0, 0) == 0 else {
+                        return .failure(.unquarantined(path: path(), errno: errno))
                     }
-                    return entering ? finish(inside, in: item, at: path) : .success(())
                 }
-                // The folder just walked is closed: the process may be in it.
-                directory?.leave()
+                return entering ? finish(inside, in: item, at: path) : .success(())
             }
             if case .failure = opened {
                 if current != mode {
@@ -223,46 +209,6 @@ private struct Walk {
         }
         defer { close(item) }
         return body(item)
-    }
-}
-
-/// The process's working directory, which a walk moves into the folder whose items it
-/// quarantines by name, and back to where it was when it's done.
-private final class WorkingDirectory {
-    /// The directory the process was in.
-    private let original: Int32
-    /// The open folder the process is in, or -1 when it may be one that's closed: a folder
-    /// opened after that may be given its number.
-    private var current: Int32 = -1
-
-    /// `nil` when the directory the process is in can't be opened, to come back to.
-    init?() {
-        original = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard original >= 0 else {
-            return nil
-        }
-    }
-
-    /// Gives the item `name` in `folder` the quarantine `value`, by its name, not through a
-    /// symlink, moving into `folder` first. Returns setxattr's result.
-    func quarantine(_ name: [CChar], in folder: Int32, with value: [UInt8]) -> Int32 {
-        if current != folder {
-            guard fchdir(folder) == 0 else {
-                return -1
-            }
-            current = folder
-        }
-        return setxattr(name, Quarantine.attribute, value, value.count, 0, XATTR_NOFOLLOW)
-    }
-
-    /// Forgets the folder the process is in, which is closing.
-    func leave() {
-        current = -1
-    }
-
-    func restore() {
-        fchdir(original)
-        close(original)
     }
 }
 
@@ -418,34 +364,42 @@ private struct Names {
 
     init() {}
 
-    init(_ paths: Set<String>, folders: [String: Folder]) {
+    /// The names of `paths`, of the folders `inside` are in, and of `folders`, with their
+    /// entries' modes and times.
+    init(_ paths: Set<String>, inside: Set<String> = [], folders: [String: Folder]) {
         for path in paths {
-            insert(Self.split(path), folder: nil)
+            insert(path.utf8[...], folder: nil)
+        }
+        for path in inside {
+            // Only the folders it's in: what's before its last name.
+            if let slash = path.utf8.lastIndex(of: Self.slash) {
+                insert(path.utf8[..<slash], folder: nil)
+            }
         }
         for (path, folder) in folders {
-            insert(Self.split(path), folder: folder)
+            insert(path.utf8[...], folder: folder)
         }
     }
 
-    private static func split(_ path: String) -> ArraySlice<[CChar]> {
-        path.utf8.split(separator: UInt8(ascii: "/")).map { name in
-            [CChar](unsafeUninitializedCapacity: name.count + 1) { buffer, count in
-                for (index, byte) in name.enumerated() {
-                    buffer[index] = CChar(bitPattern: byte)
-                }
-                buffer[name.count] = 0
-                count = name.count + 1
-            }
-        }[...]
-    }
+    private static let slash = UInt8(ascii: "/")
 
-    private mutating func insert(_ names: ArraySlice<[CChar]>, folder: Folder?) {
-        guard let first = names.first else {
+    /// Inserts the names in `path`, split at each "/" byte, with `folder` on the last.
+    private mutating func insert(_ path: Substring.UTF8View, folder: Folder?) {
+        guard let start = path.firstIndex(where: { $0 != Self.slash }) else {
             if let folder {
                 self.folder = folder
             }
             return
         }
-        children[first, default: Names()].insert(names.dropFirst(), folder: folder)
+        let end = path[start...].firstIndex(of: Self.slash) ?? path.endIndex
+        let name = path[start..<end]
+        let key = [CChar](unsafeUninitializedCapacity: name.count + 1) { buffer, count in
+            for (index, byte) in name.enumerated() {
+                buffer[index] = CChar(bitPattern: byte)
+            }
+            buffer[name.count] = 0
+            count = name.count + 1
+        }
+        children[key, default: Names()].insert(path[end...], folder: folder)
     }
 }

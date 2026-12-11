@@ -68,11 +68,14 @@ enum LibArchive {
                 guard let writer = umaskLock.withLock({ _ in archive_write_disk_new() }) else {
                     return .failure(.unwritable(path: "", message: "libarchive is out of memory."))
                 }
+                // XATTR sets the extended attributes an entry has: the extraction gives a file
+                // only the quarantine, see ``Extraction``.
                 archive_write_disk_set_options(
                     writer,
                     ARCHIVE_EXTRACT_TIME
                         | ARCHIVE_EXTRACT_PERM
                         | ARCHIVE_EXTRACT_MAC_METADATA
+                        | ARCHIVE_EXTRACT_XATTR
                         | ARCHIVE_EXTRACT_SECURE_SYMLINKS
                         | ARCHIVE_EXTRACT_SECURE_NODOTDOT
                 )
@@ -113,15 +116,6 @@ enum LibArchive {
             return .failure(.notCompressed)
         }
         return .success(reader)
-    }
-
-    /// The entry's path, in UTF-8 when libarchive can convert it.
-    static func pathname(_ entry: OpaquePointer) -> Result<String, ArchiveError> {
-        .fromOptional(
-            (archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry))
-                .map { String(cString: $0) },
-            error: .unreadable("The archive has an entry without a name.")
-        )
     }
 
     /// The path the entry is a hard link to, if it's one.

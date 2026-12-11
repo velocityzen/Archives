@@ -115,8 +115,7 @@ public enum ExtractionProcess {
             destination: arguments[4],
             onEntry: { output.send(entry: $0) },
             cancellation: cancellation,
-            onProgress: { output.alive() },
-            ownsProcess: true
+            onProgress: { output.alive() }
         )
         switch extraction.run() {
             case .success: output.send(.finished(nil))

@@ -6,12 +6,13 @@
 # workflow), it builds, signs and notarizes the DMG as an artifact to
 # download, and releases nothing.
 #
-# zizmor, the notes' check, signing, notarizing, the DMG and publishing are
-# velocityzen/actions' steps, pinned to a commit. The secrets they take:
-# DEVELOPER_ID_P12 (the Developer ID Application certificate and its key,
-# a .p12 in base64), DEVELOPER_ID_P12_PASSWORD, NOTARY_KEY (an App Store
-# Connect API key's .p8), NOTARY_KEY_ID and NOTARY_ISSUER; and
-# SPARKLE_PRIVATE_KEY, which signs the update for Sparkle.
+# zizmor, the notes' check, signing, notarizing, the DMG, Sparkle and
+# publishing are velocityzen/actions' steps, pinned to a commit. The
+# secrets they take: DEVELOPER_ID_P12 (the Developer ID Application
+# certificate and its key, a .p12 in base64), DEVELOPER_ID_P12_PASSWORD,
+# NOTARY_KEY (an App Store Connect API key's .p8), NOTARY_KEY_ID and
+# NOTARY_ISSUER; and SPARKLE_PRIVATE_KEY, the private half of Info.plist's
+# SUPublicEDKey, which signs the update for Sparkle.
 name: Release macOS App
 
 on:
@@ -59,14 +60,14 @@ jobs:
 
       - name: The notes, release.md
         if: github.event_name == 'push'
-        uses: velocityzen/actions/release-notes@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/release-notes@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
 
   # Nothing's built or signed from workflows with a finding.
   zizmor:
     name: zizmor
     permissions:
       contents: read
-    uses: velocityzen/actions/.github/workflows/zizmor.yml@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+    uses: velocityzen/actions/.github/workflows/zizmor.yml@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
 
   build:
     name: Build, sign and notarize
@@ -75,7 +76,11 @@ jobs:
     permissions:
       contents: read
     outputs:
-      sparkle: ${{ steps.sparkle.outputs.signature }}
+      signature: ${{ steps.sparkle.outputs.signature }}
+      length: ${{ steps.sparkle.outputs.length }}
+      version: ${{ steps.sparkle.outputs.version }}
+      short-version: ${{ steps.sparkle.outputs.short-version }}
+      minimum-system-version: ${{ steps.sparkle.outputs.minimum-system-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,7 +103,7 @@ jobs:
       # Whether each secret is set, never its value: one missing is named
       # before anything's built.
       - name: The signing secrets
-        uses: velocityzen/actions/signing-secrets@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/signing-secrets@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
         with:
           developer-id-p12: ${{ secrets.DEVELOPER_ID_P12 != '' }}
           developer-id-p12-password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD != '' }}
@@ -110,7 +115,7 @@ jobs:
       # In a keychain of its own, which xcodebuild finds and the job deletes.
       - name: The certificate
         id: keychain
-        uses: velocityzen/actions/macos-keychain@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/macos-keychain@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
         with:
           p12: ${{ secrets.DEVELOPER_ID_P12 }}
           password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
@@ -156,7 +161,7 @@ jobs:
 
       # NOTARY_KEY is the .p8's text, or the .p8 in base64.
       - name: Notarize and staple the app
-        uses: velocityzen/actions/notarize@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/notarize@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
         with:
           path: ${{ runner.temp }}/export/Archives.app
           key: ${{ secrets.NOTARY_KEY }}
@@ -165,14 +170,14 @@ jobs:
 
       - name: The DMG
         id: dmg
-        uses: velocityzen/actions/dmg@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/dmg@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
         with:
           app: ${{ runner.temp }}/export/Archives.app
           background: Assets/background@2x.png
 
       # With the Developer ID alone: the hardened runtime is an app's.
       - name: Sign the DMG
-        uses: velocityzen/actions/codesign@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/codesign@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
         with:
           paths: ${{ steps.dmg.outputs.path }}
           identity: ${{ steps.keychain.outputs.identity }}
@@ -180,7 +185,7 @@ jobs:
           options: ""
 
       - name: Notarize and staple the DMG
-        uses: velocityzen/actions/notarize@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/notarize@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
         with:
           path: ${{ steps.dmg.outputs.path }}
           key: ${{ secrets.NOTARY_KEY }}
@@ -193,27 +198,15 @@ jobs:
           KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
         run: if [ -n "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN"; fi
 
-      # The DMG as it ships, stapled, signed for Sparkle with sign_update
-      # from Sparkle's release, its archive checked.
-      - name: The Sparkle signature
+      # The DMG as it ships, checked with the app's SUPublicEDKey; the app's
+      # versions and minimum macOS go in its appcast item.
+      - name: Sign the update for Sparkle
         id: sparkle
-        env:
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          SPARKLE_VERSION: 2.8.1
-          SPARKLE_SHA256: 5cddb7695674ef7704268f38eccaee80e3accbf19e61c1689efff5b6116d85be
-          DMG: ${{ steps.dmg.outputs.path }}
-        run: |
-          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
-            echo "::error::SPARKLE_PRIVATE_KEY isn't set: Sparkle takes no update it can't check."
-            exit 1
-          fi
-          curl -fsSL --retry 5 -o "$RUNNER_TEMP/sparkle.tar.xz" \
-            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
-          echo "$SPARKLE_SHA256  $RUNNER_TEMP/sparkle.tar.xz" | shasum -a 256 -c
-          mkdir "$RUNNER_TEMP/sparkle"
-          tar -xf "$RUNNER_TEMP/sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle"
-          signature=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$RUNNER_TEMP/sparkle/bin/sign_update" --ed-key-file - "$DMG")
-          echo "signature=$signature" >>"$GITHUB_OUTPUT"
+        uses: velocityzen/actions/sparkle-sign@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        with:
+          path: ${{ steps.dmg.outputs.path }}
+          private-key: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          app: ${{ runner.temp }}/export/Archives.app
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -242,48 +235,37 @@ jobs:
 
       # Tagged X.Y.Z on the commit built, as Archives' releases are.
       - name: The release
-        uses: velocityzen/actions/github-release@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        uses: velocityzen/actions/github-release@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
         with:
           tag: ${{ needs.notes.outputs.version }}
           target: ${{ github.sha }}
           files: ${{ runner.temp }}/dmg/Archives.dmg
           remove-notes: "true"
 
-      # On main as it is now, release.md removed: Sparkle reads the appcast
+      # Main as it is now, release.md removed: Sparkle reads the appcast
       # from GitHub Pages.
-      - name: The appcast and the version, on main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      # Committed with the appcast.
+      - name: The project's version, on main
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.notes.outputs.version }}
-          SIGNATURE: ${{ needs.build.outputs.sparkle }}
-          REPOSITORY: ${{ github.repository }}
         run: |
-          gh auth setup-git
-          git fetch --no-tags origin main
-          git checkout -B main FETCH_HEAD
           sed -i -e "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $VERSION;/g" \
             -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $VERSION;/g" \
             "$PROJECT/project.pbxproj"
-          # A name with spaces is downloaded with dots in their place.
-          download_url="https://github.com/$REPOSITORY/releases/download/$VERSION/${PRODUCT_NAME// /.}.dmg"
-          pub_date=$(date -R)
-          cat >"$RUNNER_TEMP/item.xml" <<ITEM
+          git add "$PROJECT/project.pbxproj"
 
-            <item>
-                <title>Version $VERSION</title>
-                <sparkle:version>$VERSION</sparkle:version>
-                <pubDate>$pub_date</pubDate>
-                <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-                <enclosure
-                    url="$download_url"
-                    $SIGNATURE
-                    type="application/octet-stream" />
-            </item>
-          ITEM
-          # Newest first, after the marker.
-          sed -i "/<!-- new first -->/r $RUNNER_TEMP/item.xml" docs/appcast.xml
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/appcast.xml "$PROJECT/project.pbxproj"
-          git commit -m "Update appcast.xml for version $VERSION"
-          git push origin main
+      - name: The appcast, on main
+        uses: velocityzen/actions/sparkle-appcast@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        with:
+          url: https://github.com/${{ github.repository }}/releases/download/${{ needs.notes.outputs.version }}/Archives.dmg
+          signature: ${{ needs.build.outputs.signature }}
+          length: ${{ needs.build.outputs.length }}
+          version: ${{ needs.build.outputs.version }}
+          short-version: ${{ needs.build.outputs.short-version }}
+          minimum-system-version: ${{ needs.build.outputs.minimum-system-version }}
+          message: Version ${{ needs.notes.outputs.version }} in the appcast and the project

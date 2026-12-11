@@ -58,6 +58,8 @@ struct ArchiveView: View {
             Group {
                 if let current = state.currentItem {
                     currentItemView(current)
+                } else if let failure = onlyFailure {
+                    failedItemView(failure.item, message: failure.message)
                 } else if state.hasCompleted && !state.hasErrors {
                     HStack {
                         Image(systemName: "checkmark.circle.fill")
@@ -103,6 +105,39 @@ struct ArchiveView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// The only archive, when it failed, and its error.
+    private var onlyFailure: (item: ArchiveItem, message: String)? {
+        guard !state.hasMutliple, let item = state.items.first,
+            case .error(let message) = item.status
+        else {
+            return nil
+        }
+        return (item, message)
+    }
+
+    /// The only archive, which failed: its name, and its whole error, which can be copied.
+    private func failedItemView(_ item: ArchiveItem, message: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.title)
+                .foregroundStyle(.red)
+
+            Text("Couldn't extract \(item.filename)")
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 320)
+                .textSelection(.enabled)
+        }
+        .padding(.horizontal)
     }
 
     /// The other archives extracting and waiting, beside the one shown, if any.
@@ -167,10 +202,12 @@ struct ArchiveView: View {
                     .font(.caption)
                     .foregroundStyle(.green)
             case .error(let message):
+                // Cut to a line, the whole of it shows on hover.
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.red)
                     .lineLimit(1)
+                    .help(message)
         }
     }
 }
@@ -247,6 +284,17 @@ struct ArchiveView: View {
             url: URL(fileURLWithPath: "/Users/test/Downloads/pending.zip"),
             status: .pending
         ),
+    ]
+    return ArchiveView(state: state)
+}
+
+#Preview("Single Item Failed") {
+    let state = ArchivesState()
+    state.items = [
+        ArchiveItem(
+            url: URL(fileURLWithPath: "/Users/test/Downloads/secret.zip"),
+            status: .error("Password-protected archives aren't supported.")
+        )
     ]
     return ArchiveView(state: state)
 }

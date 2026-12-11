@@ -1,37 +1,20 @@
+import ArchiveKit
 import FP
 import Foundation
 
-struct ArchiveRegistry {
-    static var extractors: [CLIExtractor] {
-        // Preserve order from allTools (compound extensions first)
-        CLITool.allTools.compactMap { tool in
-            guard let detected = CLIToolRegistry.shared.tool(for: tool.identifier),
-                detected.isAvailable
-            else {
-                return nil
-            }
-            return CLIExtractor(tool: detected)
-        }
-    }
+/// The formats Archives extracts: every one with ArchiveKit, so none needs a tool installed.
+nonisolated enum ArchiveRegistry {
+    static let formats = ArchiveFormat.all
 
-    static func extractor(for url: URL) -> Result<CLIExtractor, ExtractionError> {
-        let filename = url.lastPathComponent
-        return .fromOptional(
-            extractors.first { $0.canHandle(filename: filename) },
+    /// The format a file's name says it is, by its longest extension: x.tar.gz is a gzipped tar.
+    static func format(for url: URL) -> Result<ArchiveFormat, ExtractionError> {
+        .fromOptional(
+            ArchiveFormat.format(forFilename: url.lastPathComponent),
             error: .unsupportedFormat(url.pathExtension)
         )
     }
 
-    static var supportedExtensions: [String] {
-        extractors.flatMap { $0.fileExtensions }
-    }
-
-    static var supportedContentTypes: [String] {
-        extractors.flatMap { $0.contentTypes }
-    }
-
     static func isSupported(url: URL) -> Bool {
-        let filename = url.lastPathComponent
-        return extractors.contains { $0.canHandle(filename: filename) }
+        ArchiveFormat.format(forFilename: url.lastPathComponent) != nil
     }
 }

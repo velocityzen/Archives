@@ -1,4 +1,3 @@
-import FP
 import SwiftUI
 
 struct ArchiveItem: Identifiable, Equatable {
@@ -79,7 +78,7 @@ class ArchivesState {
         let url = items[index].url
 
         Task {
-            let result = await extract(
+            let result = await extractArchive(
                 at: url,
                 deleteAfterExtraction: deleteAfterExtraction
             )
@@ -87,7 +86,7 @@ class ArchivesState {
             if let currentIndex = items.firstIndex(where: { $0.url == url }) {
                 switch result {
                     case .success(let destination):
-                        items[currentIndex].status = .success(destination: destination)
+                        items[currentIndex].status = .success(destination: destination.path)
                     case .failure(let error):
                         items[currentIndex].status = .error(error.localizedDescription)
                 }
@@ -96,33 +95,6 @@ class ArchivesState {
             isProcessing = false
             processQueue()
         }
-    }
-
-    @concurrent
-    private func extract(at url: URL, deleteAfterExtraction: Bool) async -> Result<
-        String, ExtractionError
-    > {
-        let basePath = url.deletingLastPathComponent()
-            .appendingPathComponent(url.deletingPathExtension().lastPathComponent)
-        let destination = uniqueDestination(for: basePath)
-
-        return await createDirectory(at: destination)
-            .flatMapAsync {
-                await Task { @MainActor in
-                    ArchiveRegistry.extractor(for: url)
-                }.value
-            }
-            .flatMapAsync { extractor in
-                await extractor.extract(from: url, to: destination)
-            }
-            .tap {
-                if deleteAfterExtraction {
-                    removeFile(at: url)
-                } else {
-                    .success(())
-                }
-            }
-            .map { destination.path }
     }
 
     private var isSettingsWindowOpen: Bool {

@@ -41,13 +41,3 @@ nonisolated func removeFile(at url: URL) -> Result<Void, ExtractionError> {
         return .failure(.fileSystemError(error))
     }
 }
-
-nonisolated func findExecutable(named command: String, in searchPaths: [String]) -> String? {
-    for dir in searchPaths {
-        let path = (dir as NSString).appendingPathComponent(command)
-        if FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-    }
-    return nil
-}

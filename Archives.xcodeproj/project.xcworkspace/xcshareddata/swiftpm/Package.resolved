@@ -1,5 +1,5 @@
 {
-  "originHash" : "44a2935253076444dd3b98214ba8d0b2be04065b67f5b70de38edd376bdd5617",
+  "originHash" : "6dc6c65059a459500f0a881afa96372a7e6b39bc889e9fd95b2ada1f1038855b",
   "pins" : [
     {
       "identity" : "fp-swift",
@@ -11,30 +11,21 @@
       }
     },
     {
+      "identity" : "fp-swift-bracket",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/velocityzen/fp-swift-bracket.git",
+      "state" : {
+        "revision" : "89a3d593d38d6f6380eaf4a134e727aa4558a55b",
+        "version" : "3.0.3"
+      }
+    },
+    {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
       "state" : {
         "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
         "version" : "2.10.1"
-      }
-    },
-    {
-      "identity" : "swift-subprocess",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/swiftlang/swift-subprocess.git",
-      "state" : {
-        "revision" : "dda3085728cb1601941269d1a0c152718ea98715",
-        "version" : "1.0.3"
-      }
-    },
-    {
-      "identity" : "swift-system",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-system",
-      "state" : {
-        "revision" : "97add3185a407c9c2a8b5a09578c49bda2706dba",
-        "version" : "1.9.1"
       }
     }
   ],

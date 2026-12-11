@@ -6,7 +6,9 @@ struct ArchivesApp: App {
     @State private var state = ArchivesState()
 
     init() {
-        CLIToolRegistry.shared.scanIfNeeded()
+        // Versions that ran command-line tools kept what they found here.
+        UserDefaults.standard.removeObject(forKey: "detectedCLITools")
+        UserDefaults.standard.removeObject(forKey: "hasScannedCLITools")
     }
 
     var body: some Scene {

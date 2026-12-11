@@ -8,7 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		270B111E2EFF25EF0074B743 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 270B111D2EFF25EF0074B743 /* Sparkle */; };
-		270FDB342EF70529002E835A /* Subprocess in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDA8E2EF70300002E835A /* Subprocess */; };
+		270FDB362F1A0001002E835A /* ArchiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDB382F1A0001002E835A /* ArchiveKit */; };
 		270FDB352EF70529002E835A /* FP in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDA902EF70400002E835A /* FP */; };
 /* End PBXBuildFile section */
 
@@ -73,7 +73,7 @@
 			files = (
 				270B111E2EFF25EF0074B743 /* Sparkle in Frameworks */,
 				270FDB352EF70529002E835A /* FP in Frameworks */,
-				270FDB342EF70529002E835A /* Subprocess in Frameworks */,
+				270FDB362F1A0001002E835A /* ArchiveKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -134,7 +134,7 @@
 			);
 			name = Archives;
 			packageProductDependencies = (
-				270FDA8E2EF70300002E835A /* Subprocess */,
+				270FDB382F1A0001002E835A /* ArchiveKit */,
 				270FDA902EF70400002E835A /* FP */,
 				270B111D2EFF25EF0074B743 /* Sparkle */,
 			);
@@ -221,7 +221,7 @@
 			mainGroup = 270FDA5A2EF70203002E835A;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				270FDA8D2EF70300002E835A /* XCRemoteSwiftPackageReference "swift-subprocess" */,
+				270FDB372F1A0001002E835A /* XCLocalSwiftPackageReference "ArchiveKit" */,
 				270FDA8F2EF70400002E835A /* XCRemoteSwiftPackageReference "fp-swift" */,
 				270B111C2EFF25EF0074B743 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
@@ -616,6 +616,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		270FDB372F1A0001002E835A /* XCLocalSwiftPackageReference "ArchiveKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ArchiveKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		270B111C2EFF25EF0074B743 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -623,14 +630,6 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 2.10.1;
-			};
-		};
-		270FDA8D2EF70300002E835A /* XCRemoteSwiftPackageReference "swift-subprocess" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/swiftlang/swift-subprocess.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.0.3;
 			};
 		};
 		270FDA8F2EF70400002E835A /* XCRemoteSwiftPackageReference "fp-swift" */ = {
@@ -649,10 +648,10 @@
 			package = 270B111C2EFF25EF0074B743 /* XCRemoteSwiftPackageReference "Sparkle" */;
 			productName = Sparkle;
 		};
-		270FDA8E2EF70300002E835A /* Subprocess */ = {
+		270FDB382F1A0001002E835A /* ArchiveKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 270FDA8D2EF70300002E835A /* XCRemoteSwiftPackageReference "swift-subprocess" */;
-			productName = Subprocess;
+			package = 270FDB372F1A0001002E835A /* XCLocalSwiftPackageReference "ArchiveKit" */;
+			productName = ArchiveKit;
 		};
 		270FDA902EF70400002E835A /* FP */ = {
 			isa = XCSwiftPackageProductDependency;

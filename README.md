@@ -8,59 +8,51 @@ A lightweight macOS app for extracting archives. Drop files onto the window or d
 
 ## Supported Formats
 
-| Format | Extensions | Tool | Built-in |
-|--------|------------|------|----------|
-| ZIP | `.zip` | ditto | Yes |
-| TAR | `.tar` | tar | Yes |
-| Gzip TAR | `.tar.gz`, `.tgz` | tar | Yes |
-| Bzip2 TAR | `.tar.bz2`, `.tbz2`, `.tbz` | tar | Yes |
-| XZ TAR | `.tar.xz`, `.txz` | tar | Yes |
-| Gzip | `.gz` | gunzip | Yes |
-| Bzip2 | `.bz2` | bunzip2 | Yes |
-| 7-Zip | `.7z` | 7zz | No |
-| RAR | `.rar` | unrar | No |
+| Format | Extensions |
+|--------|------------|
+| ZIP | `.zip` |
+| 7-Zip | `.7z` |
+| RAR | `.rar` |
+| TAR | `.tar` |
+| Gzip TAR | `.tar.gz`, `.tgz` |
+| Bzip2 TAR | `.tar.bz2`, `.tbz2`, `.tbz` |
+| XZ TAR | `.tar.xz`, `.txz` |
+| Gzip | `.gz` |
+| Bzip2 | `.bz2` |
 
-## Installing Optional Tools
-
-For 7-Zip and RAR support, install the CLI tools via Homebrew:
-
-```bash
-brew install 7-zip
-brew install rar
-```
-
-The app automatically detects available tools on first launch.
+Every format is extracted by ArchiveKit, with the libarchive macOS ships: nothing needs to be installed. An archive goes into a new folder beside it, named as the archive without its extension. What's extracted from a downloaded, quarantined archive is quarantined too, so Gatekeeper checks it, and an entry that would be written outside that folder, through `..` or a symlink, ends the extraction.
 
 ## Building
 
-Open `Archives.xcodeproj` in Xcode and build.
+Archives needs macOS 27 and Xcode 27. Open `Archives.xcodeproj` in Xcode and build. ArchiveKit, in `ArchiveKit/`, is a Swift package with tests of its own:
+
+```bash
+swift test --package-path ArchiveKit
+```
 
 ## Adding New File Formats
 
-To add support for a new archive format:
+A format libarchive reads needs its extensions, its content type and an `Info.plist` entry.
 
-### 1. Add the CLI tool definition in `CLITool.swift`
+### 1. Add it to `ArchiveFormat`
+
+In `ArchiveKit/Sources/ArchiveKit/ArchiveFormat.swift`, add the format and put it in `all`:
 
 ```swift
-static let myFormat = CLITool(
-    identifier: "myformat",           // Unique identifier
-    command: "myextractor",           // CLI command name
-    name: "My Format Archive",        // Display name
-    fileExtensions: ["myf", "myformat"], // Supported extensions
-    contentTypes: ["com.example.myformat"], // UTI content types
-    arguments: ["-x", "{{source}}", "-o", "{{destination}}"], // CLI arguments
-    installHint: "brew install myextractor", // Installation instructions
-    outputToStdout: false             // Set true if tool outputs to stdout
+public static let myFormat = ArchiveFormat(
+    identifier: "myformat",
+    name: "My Format Archive",
+    fileExtensions: ["myf", "myformat"],
+    contentTypes: ["com.example.myformat"],
+    layout: .archive  // .compressedFile for one compressed file, such as .gz
 )
 ```
 
-Add the new tool to the `allTools` array. Order matters: compound extensions (like `.tar.gz`) should come before simple ones (like `.gz`).
-
-For tools that output to stdout (like `gunzip -c`), set `outputToStdout: true`. The app will capture stdout and write it to a file.
+A file's format is the one with the longest extension it ends with, so `.tar.gz` is a gzipped tar, not a gzipped file.
 
 ### 2. Update `Info.plist`
 
-Add a document type entry:
+Add a document type entry. The app's tests check that `Info.plist` opens the content types of exactly the formats in `ArchiveFormat.all`, with their extensions:
 
 ```xml
 <dict>

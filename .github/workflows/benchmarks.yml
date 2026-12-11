@@ -1,0 +1,125 @@
+# ArchiveKit's benchmarks, in ArchiveKit/Benchmarks: every pull request against
+# its base branch, and every push to main against the commit it was pushed on
+# top of. The job summary lists every metric's change, and the job fails when an
+# allocation, ARC or system call count regresses. ArchiveKit/Benchmarks/README.md
+# describes the suites and how to run them on a Mac.
+name: Benchmarks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # When a change touches .github, zizmor audits the workflows first; the
+  # benchmarks wait for it.
+  zizmor:
+    name: zizmor
+    permissions:
+      contents: read
+    uses: velocityzen/actions/.github/workflows/zizmor.yml@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+
+  compare:
+    name: Compare benchmarks
+    needs: zizmor
+    # ArchiveKit needs macOS 27, which only the xcode-27 image runs.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ArchiveKit/Benchmarks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit to compare with is benchmarked too, so fetch history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
+          sw_vers
+
+      # A pull request is compared with its base branch, a push with the
+      # commit it was pushed on top of. There is nothing to compare with when
+      # that commit is unknown (a new branch, a force push) or predates these
+      # benchmarks.
+      - name: Find the commit to compare with
+        id: commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ -n "$BASE_SHA" ] && git show "$BASE_SHA:ArchiveKit/Benchmarks/Package.swift" 2>/dev/null | grep -q "ordo-one/benchmark"; then
+            echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "No benchmarks at the base commit to compare with." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Benchmark the base commit
+        if: steps.commits.outputs.base != ''
+        env:
+          BASE: ${{ steps.commits.outputs.base }}
+          HEAD: ${{ steps.commits.outputs.head }}
+        run: |
+          git checkout --quiet --force --detach "$BASE"
+          swift package --allow-writing-to-package-directory benchmark baseline update base --no-progress --quiet
+          git checkout --quiet --force --detach "$HEAD"
+
+      - name: Benchmark this commit
+        run: |
+          swift package --allow-writing-to-package-directory benchmark baseline update head --no-progress --quiet
+
+      - name: Report results
+        if: steps.commits.outputs.base == ''
+        run: |
+          swift package benchmark baseline read head --format markdown --no-progress >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report changes
+        if: steps.commits.outputs.base != ''
+        run: |
+          {
+            echo "<details><summary>Every metric, base commit vs this commit</summary>"
+            echo
+            swift package benchmark baseline compare base head --format markdown --no-progress
+            echo
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Fails only on the metrics the benchmarks give thresholds to: malloc,
+      # object-allocation, retain, release and system call counts. Times on a
+      # shared runner are too noisy to fail on and are only reported above. The
+      # thresholds come from the base commit's baseline, so a change to them
+      # applies from the commit after it.
+      - name: Check for allocation, ARC and system call regressions
+        if: steps.commits.outputs.base != ''
+        run: |
+          echo "## Allocation, ARC and system call count changes" >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          swift package benchmark baseline check base head --format markdown --no-progress \
+              > "$RUNNER_TEMP/check.md" 2> "$RUNNER_TEMP/check.err" || status=$?
+          cat "$RUNNER_TEMP/check.md" >> "$GITHUB_STEP_SUMMARY"
+          # The counts that crossed a threshold go to the log too, so a
+          # failure reads without opening the summary.
+          cat "$RUNNER_TEMP/check.md"
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+          cat "$RUNNER_TEMP/check.err" >&2
+          # SwiftPM reports every plugin failure as exit status 1, so tell an
+          # improvement, which passes, from a regression or an error by the
+          # error the plugin names.
+          if grep -q "benchmarkThresholdImprovement" "$RUNNER_TEMP/check.err"; then
+            exit 0
+          fi
+          exit 1

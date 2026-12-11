@@ -6,7 +6,10 @@ let package = Package(
     name: "ArchiveKit",
     platforms: [.macOS("27.0")],
     products: [
-        .library(name: "ArchiveKit", targets: ["ArchiveKit"])
+        .library(name: "ArchiveKit", targets: ["ArchiveKit"]),
+        // libarchive's C API, for the benchmarks in Benchmarks/, which write their archives with
+        // it and extract them with libarchive alone to compare.
+        .library(name: "CArchive", targets: ["CArchive"]),
     ],
     dependencies: [
         .package(url: "https://github.com/velocityzen/fp-swift.git", from: "4.9.0"),

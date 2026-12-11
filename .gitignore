@@ -30,6 +30,9 @@ Podfile.lock
 # Swift Package Manager
 .swiftpm/
 
+# Benchmark baselines, comparable only on the Mac that recorded them
+.benchmarkBaselines/
+
 # AppCode
 .idea/
 

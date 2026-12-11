@@ -38,6 +38,14 @@ They run in the test process by default. To run them all through a helper proces
 ARCHIVEKIT_TESTS_IN_HELPER=1 swift test --package-path ArchiveKit
 ```
 
+Benchmarks are in `ArchiveKit/Benchmarks`, a package of their own. They measure extracting archives of each shape and format, in process and in a helper, next to libarchive extracting on its own and to `tar`. Run them from that folder:
+
+```bash
+swift package benchmark
+```
+
+CI compares every change with the commit before it, and fails when an allocation, ARC or system call count gets worse. [ArchiveKit/Benchmarks/README.md](ArchiveKit/Benchmarks/README.md) says how to compare before and after a change, and how to find where the time goes.
+
 ## Adding New File Formats
 
 A format libarchive reads needs its extensions, its content type and an `Info.plist` entry.

@@ -7,7 +7,8 @@ import Foundation
 /// Several items at the archive's top level go into a new folder named as the archive without
 /// its format's extension: x.tar.gz into x, or x 1 when x is taken. A single folder goes beside
 /// the archive as it is, and so does a single file, unless `folderForSingleFile`: a compressed
-/// file, such as a .gz, is a single file. With `deleteAfterExtraction`, the archive is moved to
+/// file, such as a .gz, is a single file. An extraction that fails keeps what it extracted, and
+/// its folder goes when it's empty. With `deleteAfterExtraction`, the archive is moved to
 /// the Trash once it's extracted, so it can be put back; when it can't be, it's kept, and the
 /// extraction fails with ``ExtractionError/notTrashed(_:)``.
 @concurrent
@@ -25,6 +26,10 @@ nonisolated func extractArchive(
         .flatMapAsync { format, destination in
             await ExtractionProcess.extract(url, as: format, into: destination, helper: helper)
                 .mapError(ExtractionError.archive)
+                // A failure that extracted nothing, as an encrypted or unreadable archive's,
+                // leaves nothing: rmdir removes the folder only when it's empty, so what a
+                // failure extracted stays.
+                .tapError { _ in rmdir(destination.path) }
                 .map { destination }
         }
         .flatMap { folder in

@@ -336,6 +336,62 @@ final class ExtractionTests {
         #expect(try names(inFolder: extracted).get().isEmpty)
     }
 
+    /// An archive that fails before it extracts anything, as an encrypted or an unreadable one
+    /// does, leaves nothing beside it but itself.
+    @Test
+    func leavesNothingWhenItFailsAtOnce() async throws {
+        let source = workspace.appendingPathComponent("source-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let notes = source.appendingPathComponent("notes.txt")
+        FileManager.default.createFile(atPath: notes.path, contents: contents)
+        let encrypted = folder.appendingPathComponent("Secret.zip")
+        try run("/usr/bin/zip", ["-q", "-j", "-P", "password", encrypted.path, notes.path])
+        let broken = folder.appendingPathComponent("Broken.zip")
+        FileManager.default.createFile(atPath: broken.path, contents: Data("not a zip".utf8))
+
+        let secret = await extractArchive(at: encrypted, deleteAfterExtraction: false)
+        let unreadable = await extractArchive(at: broken, deleteAfterExtraction: false)
+
+        guard case .failure(.archive(.encrypted)) = secret else {
+            Issue.record("Expected an encrypted archive, got \(secret)")
+            return
+        }
+        guard case .failure(.archive(.unreadable)) = unreadable else {
+            Issue.record("Expected an unreadable archive, got \(unreadable)")
+            return
+        }
+        #expect(try beside() == ["Secret.zip", "Broken.zip"])
+    }
+
+    /// An archive that fails after some of its entries keeps what they extracted, in its folder.
+    @Test
+    func keepsWhatAFailureExtracted() async throws {
+        let source = workspace.appendingPathComponent("source-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let notes = source.appendingPathComponent("notes.txt")
+        FileManager.default.createFile(atPath: notes.path, contents: contents)
+        let large = source.appendingPathComponent("large.bin")
+        FileManager.default.createFile(atPath: large.path, contents: Data(count: 64 * 1024))
+        let archive = folder.appendingPathComponent("Partial.tar")
+        try run(
+            "/usr/bin/tar", ["-cf", archive.path, "-C", source.path, "notes.txt", "large.bin"],
+            ["COPYFILE_DISABLE": "1"])
+        // notes.txt's header and data, large.bin's header, and some of its data.
+        let handle = try FileHandle(forWritingTo: archive)
+        try handle.truncate(atOffset: 512 * 3 + 4096)
+        try handle.close()
+
+        let result = await extractArchive(at: archive, deleteAfterExtraction: false)
+
+        guard case .failure(.archive(.unreadable)) = result else {
+            Issue.record("Expected a truncated archive, got \(result)")
+            return
+        }
+        #expect(try beside() == ["Partial.tar", "Partial"])
+        let extracted = folder.appendingPathComponent("Partial").appendingPathComponent("notes.txt")
+        #expect(try Data(contentsOf: extracted) == contents)
+    }
+
     /// A single folder moved beside a quarantined archive keeps the archive's quarantine.
     @Test
     func keepsTheQuarantineOfASingleFolder() async throws {

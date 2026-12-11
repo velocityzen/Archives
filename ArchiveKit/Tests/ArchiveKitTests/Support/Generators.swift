@@ -24,17 +24,19 @@ enum Names {
     )
 
     /// Names as long as a name can be, 255 bytes, and 381 as macOS writes "é" decomposed:
-    /// three make a path longer than PATH_MAX under the sandbox's destination.
+    /// three make a path longer than PATH_MAX under the sandbox's destination as macOS writes
+    /// it, and five however it's written.
     static let long: Gen<String> = .element(of: [
         String(repeating: "x", count: 255),
         String(repeating: "é", count: 127),
         String(repeating: "日", count: 85),
     ])
 
-    /// A relative path of one to three names, as its names: a name starting with a combining
-    /// mark makes one `Character` with the `/` before it, so a path can't be split at them.
-    static func path(of names: Gen<String>) -> Gen<[String]> {
-        Gen.array(of: names, count: 1...3)
+    /// A relative path of `count` names, one to three unless given, as its names: a name
+    /// starting with a combining mark makes one `Character` with the `/` before it, so a path
+    /// can't be split at them.
+    static func path(of names: Gen<String>, count: ClosedRange<Int> = 1...3) -> Gen<[String]> {
+        Gen.array(of: names, count: count)
     }
 
     static let path: Gen<[String]> = path(of: any)
@@ -115,8 +117,8 @@ struct DrawnEntry: Sendable, CustomStringConvertible {
             + (permissions.map { " " + String($0, radix: 8) } ?? "")
     }
 
-    static func any(names: Gen<String>) -> Gen<DrawnEntry> {
-        zip(Names.path(of: names), Kinds.any, Times.any, Permissions.any)
+    static func any(names: Gen<String>, depth: ClosedRange<Int> = 1...3) -> Gen<DrawnEntry> {
+        zip(Names.path(of: names, count: depth), Kinds.any, Times.any, Permissions.any)
             .map { DrawnEntry(components: $0, kind: $1, modified: $2, permissions: $3) }
     }
 
@@ -137,12 +139,11 @@ struct Tree {
     private var made: Set<String> = []
 
     /// The tree `format` holds of `drawn`: hard links only in tar, and only the entries
-    /// libarchive reads back as written. `linkable` says which paths a hard link can have and
-    /// point to: libarchive links by full paths, which can't be longer than PATH_MAX.
-    init(_ drawn: [DrawnEntry], for format: WriteFormat, linkable: (String) -> Bool = { _ in true }) {
+    /// libarchive reads back as written.
+    init(_ drawn: [DrawnEntry], for format: WriteFormat) {
         let hardlinks = format == .pax || format == .gnutar
         for entry in drawn where Self.readsBack(entry, in: format) {
-            add(entry, hardlinks: hardlinks, linkable: linkable)
+            add(entry, hardlinks: hardlinks)
         }
     }
 
@@ -158,7 +159,7 @@ struct Tree {
         }
     }
 
-    private mutating func add(_ drawn: DrawnEntry, hardlinks: Bool, linkable: (String) -> Bool) {
+    private mutating func add(_ drawn: DrawnEntry, hardlinks: Bool) {
         let components = drawn.components
         let ancestors = (1..<components.count).map { components.prefix($0).joined(separator: "/") }
         let isFolder = if case .directory = drawn.kind { true } else { false }
@@ -191,7 +192,6 @@ struct Tree {
             case .hardlink(let index):
                 guard hardlinks, !files.isEmpty else { return }
                 let target = files[index % files.count]
-                guard linkable(drawn.path), linkable(target) else { return }
                 kind = .hardlink(target)
                 item = items[target]!
                 permissions = nil

@@ -33,7 +33,7 @@ struct ExtractionProperties {
     }
 
     /// Whether the item at `relative` under `destination` has a path too long to open, as
-    /// macOS writes names, decomposed: libarchive can't hard link to or from it.
+    /// macOS writes names, decomposed: nothing can reach it by its full path.
     static func isPastPathMax(_ relative: String, under destination: URL) -> Bool {
         destination.path.utf8.count + 1 + relative.decomposedStringWithCanonicalMapping.utf8.count
             >= Int(PATH_MAX)
@@ -45,6 +45,16 @@ struct ExtractionProperties {
         if tree.entries.contains(where: { isPastPathMax($0.path, under: destination) }) {
             try tc.event("a path past PATH_MAX")
         }
+        for entry in tree.entries {
+            if case .hardlink(let target) = entry.kind,
+                isPastPathMax(entry.path, under: destination) || isPastPathMax(target, under: destination)
+            {
+                try tc.event("a hard link to or from a path past PATH_MAX")
+                if [entry.path, target].contains(where: { destination.path.utf8.count + 1 + $0.utf8.count >= Int(PATH_MAX) }) {
+                    try tc.event("a hard link to or from a path past PATH_MAX however it's written")
+                }
+            }
+        }
         if quarantined {
             try tc.event("quarantined")
             if tree.entries.contains(where: { ($0.permissions ?? 0o644) & 0o200 == 0 }) {
@@ -54,20 +64,21 @@ struct ExtractionProperties {
     }
 
     /// An archive libarchive writes extracts to what was written: the same folders, files with
-    /// the same bytes and executable bits, symlinks to the same targets, files and folders with
-    /// the times and modes they were written with, whatever order they're in; and all of it
-    /// quarantined when the archive is, read-only or not, and none of it when it isn't.
+    /// the same bytes and executable bits, symlinks to the same targets, hard links to the
+    /// files they name at any depth, files and folders with the times and modes they were
+    /// written with, whatever order they're in; and all of it quarantined when the archive is,
+    /// read-only or not, and none of it when it isn't.
     @Test
     func extractsWhatWasWritten() async throws {
         try await property { tc in
             let policy = try #draw(Policies.archive, from: tc)
             let (format, filter) = policy
             let longNames = try #draw(.bool(), from: tc)
-            let names = longNames ? Names.long : Names.any
-            let drawn = try #draw(.array(of: DrawnEntry.any(names: names), count: 0...12), from: tc)
+            let entry = longNames ? DrawnEntry.any(names: Names.long, depth: 1...5) : DrawnEntry.any
+            let drawn = try #draw(.array(of: entry, count: 0...12), from: tc)
             let quarantined = try #draw(.bool(), from: tc)
             let sandbox = Sandbox()
-            let tree = Tree(drawn, for: format) { !Self.isPastPathMax($0, under: sandbox.destination) }
+            let tree = Tree(drawn, for: format)
             try Self.record(tree, tc)
             try Self.record(tree, quarantined: quarantined, under: sandbox.destination, tc)
             let archive = sandbox.file("archive")
@@ -76,7 +87,7 @@ struct ExtractionProperties {
                 Disk.setQuarantine(QuarantineTests.value, on: archive)
             }
 
-            let result = await Extractor.extract(
+            let result = await TestExtractor.extract(
                 archive, as: format.archiveFormat(filter), into: sandbox.destination)
 
             #expect(result.failure == nil)
@@ -93,6 +104,9 @@ struct ExtractionProperties {
                             let mode = Disk.mode(of: entry.path, under: sandbox.destination)
                             #expect(mode == permissions & ~umask, "\(entry)")
                         }
+                    case .hardlink(let target):
+                        let link = Disk.identity(of: entry.path, under: sandbox.destination)
+                        #expect(link != nil && link == Disk.identity(of: target, under: sandbox.destination), "\(entry)")
                     default:
                         break
                 }
@@ -119,7 +133,7 @@ struct ExtractionProperties {
             try ArchiveWriter.write(
                 [Entry(path: "data", kind: .file(contents))], format: .raw, filter: filter, to: archive)
 
-            let result = await Extractor.extract(archive, as: format, into: sandbox.destination)
+            let result = await TestExtractor.extract(archive, as: format, into: sandbox.destination)
 
             #expect(result.failure == nil)
             #expect(
@@ -150,7 +164,7 @@ struct ExtractionProperties {
             let run = try await tc.withRandomCancellation(
                 checkpoints: 0...tree.entries.count, endsWithin: .seconds(10)
             ) { cancellation in
-                await Extractor.extract(
+                await TestExtractor.extract(
                     archive, as: archiveFormat, into: destination,
                     onEntry: { _ in cancellation.checkpoint() })
             }

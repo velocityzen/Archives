@@ -13,6 +13,9 @@ nonisolated struct Preference<Value: Sendable>: Sendable {
 nonisolated enum Preferences {
     static let deleteAfterExtraction = Preference(key: "deleteAfterExtraction", defaultValue: false)
     static let quitAfterExtraction = Preference(key: "quitAfterExtraction", defaultValue: true)
+    /// An archive holding a single file extracts it into a new folder, as one holding several
+    /// items does, rather than beside the archive.
+    static let folderForSingleFile = Preference(key: "folderForSingleFile", defaultValue: false)
 }
 
 extension AppStorage where Value == Bool {

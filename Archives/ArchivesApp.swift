@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main
+/// Run by Main, unless the app was started to extract.
 struct ArchivesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var state = ArchivesState()

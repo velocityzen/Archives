@@ -14,7 +14,7 @@ struct FixtureTests {
     func extractsRAR4() async throws {
         let sandbox = Sandbox()
 
-        try await Extractor.extract(
+        try await TestExtractor.extract(
             Fixtures.url("test_read_format_rar.rar"), as: .rar, into: sandbox.destination
         ).get()
 
@@ -33,7 +33,7 @@ struct FixtureTests {
     func extractsRAR5() async throws {
         let sandbox = Sandbox()
 
-        try await Extractor.extract(
+        try await TestExtractor.extract(
             Fixtures.url("test_read_format_rar5_stored.rar"), as: .rar, into: sandbox.destination
         ).get()
 
@@ -49,7 +49,7 @@ struct FixtureTests {
     func extractsRAR5Symlinks() async throws {
         let sandbox = Sandbox()
 
-        try await Extractor.extract(
+        try await TestExtractor.extract(
             Fixtures.url("test_read_format_rar5_symlink.rar"), as: .rar, into: sandbox.destination
         ).get()
 
@@ -64,12 +64,27 @@ struct FixtureTests {
     func extractsRAR4UnicodeNames() async throws {
         let sandbox = Sandbox()
 
-        try await Extractor.extract(
+        try await TestExtractor.extract(
             Fixtures.url("test_read_format_rar_unicode.rar"), as: .rar, into: sandbox.destination
         ).get()
 
         let paths = Disk.items(under: sandbox.destination).map(\.path)
         #expect(paths.contains { $0.hasSuffix("漢字長いファイル名long-filename-in-漢字.txt") })
+    }
+
+    /// The RAR 5 macOS's tar never finishes, skipping one entry it can't read after another,
+    /// fails at the first, as unreadable, and promptly.
+    @Test
+    func failsTheArchiveTarNeverFinishes() async throws {
+        let sandbox = Sandbox()
+
+        let result = await extract(
+            Fixtures.url(Fixtures.hanging), as: .rar, into: sandbox.destination, within: .seconds(10))
+
+        guard case .failure(.unreadable) = result else {
+            Issue.record("Expected .unreadable, got \(String(describing: result))")
+            return
+        }
     }
 
     /// Every encrypted archive, whether its data or its headers or only some entries are
@@ -90,7 +105,7 @@ struct FixtureTests {
         let sandbox = Sandbox()
         let format = try #require(ArchiveFormat.format(forFilename: name))
 
-        let result = await Extractor.extract(Fixtures.url(name), as: format, into: sandbox.destination)
+        let result = await TestExtractor.extract(Fixtures.url(name), as: format, into: sandbox.destination)
 
         #expect(result.failure == .encrypted)
     }

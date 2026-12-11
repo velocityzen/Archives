@@ -46,6 +46,12 @@ jobs:
       - name: ArchiveKit
         run: swift test --package-path ArchiveKit
 
+      # The app extracts in a helper process: everything again, through one.
+      - name: ArchiveKit, through its helper
+        run: swift test --package-path ArchiveKit
+        env:
+          ARCHIVEKIT_TESTS_IN_HELPER: "1"
+
       # Signed ad hoc: the runner has no certificate, and nothing built here
       # is shipped.
       - name: Archives

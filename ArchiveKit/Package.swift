@@ -23,10 +23,16 @@ let package = Package(
                 .product(name: "FPBracket", package: "fp-swift-bracket"),
             ]
         ),
+        // The tests' helper, which extracts in a process of its own, as the app does.
+        .executableTarget(
+            name: "ArchiveKitHelper",
+            dependencies: ["ArchiveKit"]
+        ),
         .testTarget(
             name: "ArchiveKitTests",
             dependencies: [
                 "ArchiveKit",
+                "ArchiveKitHelper",
                 "CArchive",
                 .product(name: "FP", package: "fp-swift"),
                 .product(name: "FPBracket", package: "fp-swift-bracket"),

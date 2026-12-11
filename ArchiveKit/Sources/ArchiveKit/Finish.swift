@@ -187,9 +187,3 @@ private struct Names {
         children[first, default: Names()].insert(names.dropFirst(), folder: folder)
     }
 }
-
-extension ArchiveError {
-    fileprivate static func unwritable(path: String, errno code: Int32) -> ArchiveError {
-        .unwritable(path: path, message: String(cString: strerror(code)))
-    }
-}

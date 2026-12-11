@@ -1,5 +1,6 @@
 import ArchiveKit
 import Foundation
+import Synchronization
 import Testing
 
 /// Archives made to write outside the folder they're extracted into. Each is a known attack;
@@ -16,7 +17,7 @@ struct HostileArchiveTests {
         try ArchiveWriter.write(entries, format: .pax, to: archive)
         let before = sandbox.outside()
 
-        let result = await Extractor.extract(archive, as: .tar, into: sandbox.destination)
+        let result = await TestExtractor.extract(archive, as: .tar, into: sandbox.destination)
 
         #expect(sandbox.outside() == before, sourceLocation: sourceLocation)
         return result
@@ -109,7 +110,7 @@ struct HostileArchiveTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o4755], ofItemAtPath: tool.path)
         try make("/usr/bin/tar", ["-cf", archive.path, "-C", sandbox.root.path, "tool"])
 
-        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         let mode = try FileManager.default.attributesOfItem(
             atPath: sandbox.destination.appendingPathComponent("tool").path)[.posixPermissions] as? Int
@@ -135,7 +136,7 @@ struct ModeTests {
             ],
             format: format, to: archive)
 
-        try await Extractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination).get()
 
         #expect(Disk.mode(of: "private", under: sandbox.destination) == 0o700 & ~Disk.umask())
     }
@@ -153,7 +154,7 @@ struct ModeTests {
             ],
             format: .pax, to: archive)
 
-        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         #expect(Disk.modificationTime(of: "folder", under: sandbox.destination) == 315_619_200)
         #expect(Disk.mode(of: "folder", under: sandbox.destination) == 0o750 & ~Disk.umask())
@@ -174,7 +175,7 @@ struct ModeTests {
             format: .pax, to: archive)
         #expect(sandbox.destination.path.utf8.count + path.utf8.count > Int(PATH_MAX))
 
-        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         #expect(Disk.modificationTime(of: path, under: sandbox.destination) == 315_619_200)
         #expect(Disk.mode(of: path, under: sandbox.destination) == 0o700 & ~Disk.umask())
@@ -192,7 +193,7 @@ struct ModeTests {
             ],
             format: .pax, to: archive)
 
-        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         let umask = Disk.umask()
         #expect(Disk.mode(of: "tool", under: sandbox.destination) == 0o777 & ~umask)
@@ -251,7 +252,7 @@ struct QuarantineTests {
             format: .pax, filter: .gzip, to: archive)
         Disk.setQuarantine(Self.value, on: archive)
 
-        try await Extractor.extract(archive, as: .tarGz, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tarGz, into: sandbox.destination).get()
 
         let paths = Disk.items(under: sandbox.destination).map(\.path)
         #expect(paths.count == 7)
@@ -270,7 +271,7 @@ struct QuarantineTests {
             to: archive)
         Disk.setQuarantine(Self.value, on: archive)
 
-        try await Extractor.extract(archive, as: .gzip, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .gzip, into: sandbox.destination).get()
 
         #expect(
             Disk.quarantine(sandbox.destination.appendingPathComponent("tool"))
@@ -290,7 +291,7 @@ struct QuarantineTests {
             format: .pax, to: archive)
         Disk.setQuarantine(Self.value, on: archive)
 
-        let result = await Extractor.extract(archive, as: .tar, into: sandbox.destination)
+        let result = await TestExtractor.extract(archive, as: .tar, into: sandbox.destination)
 
         #expect(result.failure == .unsafePath("../escaped"))
         for path in ["first", "first/kept"] {
@@ -316,7 +317,7 @@ struct QuarantineTests {
             format: .pax, to: archive)
         Disk.setQuarantine(Self.value, on: archive)
 
-        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         let umask = Disk.umask()
         for (path, mode) in modes where !path.hasPrefix("locked/") {
@@ -339,35 +340,13 @@ struct QuarantineTests {
         Disk.setQuarantine(Self.value, on: archive)
         #expect(sandbox.destination.path.utf8.count + path.utf8.count > Int(PATH_MAX))
 
-        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         let items = Disk.items(under: sandbox.destination)
         #expect(items.contains(Item(path: path, kind: .file(contents: Array("deep".utf8), executable: false))))
         for item in items {
             #expect(Disk.quarantine(of: item.path, under: sandbox.destination) == Array(Self.value.utf8), "\(item.path.count)")
         }
-    }
-
-    /// A hard link to a file past PATH_MAX fails the extraction, naming the link: libarchive
-    /// links by full paths. MM-1369.
-    @Test
-    func failsAHardLinkPastTheLongestPath() async throws {
-        let sandbox = Sandbox()
-        let archive = sandbox.file("deep.tar")
-        let name = String(repeating: "d", count: 255)
-        let path = [name, name, name, name, "file"].joined(separator: "/")
-        try ArchiveWriter.write(
-            [Entry(path: path, kind: .file(Array("deep".utf8))), Entry(path: "link", kind: .hardlink(path))],
-            format: .pax, to: archive)
-
-        let result = await Extractor.extract(archive, as: .tar, into: sandbox.destination)
-
-        guard case .unwritable(let failed, _) = result.failure else {
-            Issue.record("Expected .unwritable, got \(result)")
-            return
-        }
-        #expect(failed == "link")
-        #expect(Disk.items(under: sandbox.destination).contains { $0.path == path })
     }
 
     /// An archive that isn't quarantined puts no quarantine on what it extracts.
@@ -378,7 +357,7 @@ struct QuarantineTests {
         try ArchiveWriter.write(
             [Entry(path: "a/b.txt", kind: .file(Array("b".utf8)))], format: .zip, to: archive)
 
-        try await Extractor.extract(archive, as: .zip, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
 
         for path in ["", "a", "a/b.txt"] {
             #expect(Disk.quarantine(of: path, under: sandbox.destination) == nil)
@@ -399,7 +378,7 @@ struct CancellationTests {
         let destination = sandbox.destination
 
         let task = Task {
-            await Extractor.extract(archive, as: .zip, into: destination)
+            await TestExtractor.extract(archive, as: .zip, into: destination)
         }
         task.cancel()
 
@@ -419,7 +398,7 @@ struct DestinationTests {
             [Entry(path: "a.txt", kind: .file(Array("a".utf8)))], format: .zip, to: archive)
         let missing = sandbox.file("missing")
 
-        let result = await Extractor.extract(archive, as: .zip, into: missing)
+        let result = await TestExtractor.extract(archive, as: .zip, into: missing)
 
         #expect(result.failure == .noDestination(missing.path))
     }
@@ -434,8 +413,305 @@ struct DestinationTests {
         let link = sandbox.file("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: sandbox.destination)
 
-        try await Extractor.extract(archive, as: .zip, into: link).get()
+        try await TestExtractor.extract(archive, as: .zip, into: link).get()
 
         #expect(Disk.items(under: sandbox.destination).map(\.path) == ["a.txt"])
+    }
+}
+
+/// Hard links, which ArchiveKit makes itself, as libarchive makes them, at any depth.
+@Suite
+struct HardlinkTests {
+    static let deep = Array(repeating: String(repeating: "d", count: 255), count: 4).joined(separator: "/")
+    static let deeper = Array(repeating: String(repeating: "e", count: 255), count: 4).joined(separator: "/")
+
+    /// Extracts `entries`, written as pax, and checks nothing outside the destination changed.
+    func extract(
+        _ entries: [Entry],
+        in sandbox: Sandbox,
+        quarantined: Bool = false,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws -> Result<Void, ArchiveError> {
+        let archive = sandbox.file("links.tar")
+        try ArchiveWriter.write(entries, format: .pax, to: archive)
+        if quarantined {
+            Disk.setQuarantine(QuarantineTests.value, on: archive)
+        }
+        let before = sandbox.outside()
+
+        let result = await TestExtractor.extract(archive, as: .tar, into: sandbox.destination)
+
+        #expect(sandbox.outside() == before, sourceLocation: sourceLocation)
+        return result
+    }
+
+    func expectLinked(
+        _ link: String, _ target: String, under sandbox: Sandbox,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        let identity = Disk.identity(of: link, under: sandbox.destination)
+        #expect(identity != nil, sourceLocation: sourceLocation)
+        #expect(identity == Disk.identity(of: target, under: sandbox.destination), sourceLocation: sourceLocation)
+    }
+
+    /// A hard link to or from a path longer than PATH_MAX is made, its missing folders too, and
+    /// they're quarantined with the rest.
+    @Test(arguments: [("link", deep + "/file"), (deeper + "/link", "file"), (deeper + "/link", deep + "/file")])
+    func linksPastTheLongestPath(_ link: String, _ target: String) async throws {
+        let sandbox = Sandbox()
+
+        let result = try await extract(
+            [Entry(path: target, kind: .file(Array("deep".utf8))), Entry(path: link, kind: .hardlink(target))],
+            in: sandbox, quarantined: true)
+
+        #expect(result.failure == nil)
+        expectLinked(link, target, under: sandbox)
+        var folder = ""
+        for name in link.split(separator: "/") {
+            folder += (folder.isEmpty ? "" : "/") + name
+            #expect(Disk.quarantine(of: folder, under: sandbox.destination) != nil)
+        }
+    }
+
+    /// What's at a hard link's path is replaced: a file, a symlink out of the destination,
+    /// which nothing is written through, or an empty folder. So is a file where one of its
+    /// folders goes, as libarchive replaces it.
+    @Test(arguments: [
+        Entry(path: "b", kind: .file(Array("b".utf8))),
+        Entry(path: "b", kind: .symlink("../../../../../outside/canary")),
+        Entry(path: "b", kind: .directory),
+        Entry(path: "f", kind: .file(Array("f".utf8))),
+    ])
+    func replacesWhatIsInTheWay(_ inTheWay: Entry) async throws {
+        let sandbox = Sandbox()
+        let link = inTheWay.path == "f" ? "f/b" : "b"
+
+        let result = try await extract(
+            [Entry(path: "a", kind: .file(Array("a".utf8))), inTheWay, Entry(path: link, kind: .hardlink("a"))],
+            in: sandbox)
+
+        #expect(result.failure == nil)
+        expectLinked(link, "a", under: sandbox)
+    }
+
+    /// A folder with something in it, at a hard link's path, stays, and the link fails.
+    @Test
+    func failsOverAFolderThatIsNotEmpty() async throws {
+        let sandbox = Sandbox()
+
+        let result = try await extract(
+            [
+                Entry(path: "a", kind: .file(Array("a".utf8))),
+                Entry(path: "b/x", kind: .file(Array("x".utf8))),
+                Entry(path: "b", kind: .hardlink("a")),
+            ], in: sandbox)
+
+        guard case .unwritable("b", _) = result.failure else {
+            Issue.record("Expected .unwritable(b), got \(result)")
+            return
+        }
+        #expect(Disk.items(under: sandbox.destination).contains { $0.path == "b/x" })
+    }
+
+    /// A hard link to itself leaves the file as it is: replacing it would remove it.
+    @Test
+    func leavesALinkToItself() async throws {
+        let sandbox = Sandbox()
+
+        let result = try await extract(
+            [Entry(path: "a", kind: .file(Array("a".utf8))), Entry(path: "a", kind: .hardlink("a"))], in: sandbox)
+
+        #expect(result.failure == nil)
+        #expect(Disk.items(under: sandbox.destination) == [Item(path: "a", kind: .file(contents: Array("a".utf8), executable: false))])
+    }
+
+    /// A hard link to a file reached through a symlink out of the destination, or at a path
+    /// through one, fails: nothing outside is linked to or written.
+    @Test(arguments: [("link", "s/canary"), ("s/link", "a")])
+    func refusesGoingThroughASymlink(_ link: String, _ target: String) async throws {
+        let sandbox = Sandbox()
+
+        let result = try await extract(
+            [
+                Entry(path: "a", kind: .file(Array("a".utf8))),
+                Entry(path: "s", kind: .symlink(sandbox.outsideFolder.path)),
+                Entry(path: link, kind: .hardlink(target)),
+            ], in: sandbox)
+
+        guard case .unwritable(let failed, _) = result.failure else {
+            Issue.record("Expected .unwritable, got \(result)")
+            return
+        }
+        #expect(failed == link)
+    }
+
+    /// A hard link to a symlink links to the symlink itself, as linkat makes it.
+    @Test
+    func linksToASymlinkItself() async throws {
+        let sandbox = Sandbox()
+
+        let result = try await extract(
+            [Entry(path: "s", kind: .symlink(sandbox.canary.path)), Entry(path: "link", kind: .hardlink("s"))],
+            in: sandbox)
+
+        #expect(result.failure == nil)
+        expectLinked("link", "s", under: sandbox)
+        #expect(Disk.items(under: sandbox.destination).contains(Item(path: "link", kind: .symlink(target: sandbox.canary.path))))
+    }
+
+    /// A hard link that carries data, as pax allows, writes it into the linked file, which
+    /// gets the link's mode and time, as macOS's tar extracts it.
+    @Test
+    func writesTheDataAHardLinkCarries() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("data.tar")
+        try RawTar.write(
+            [
+                RawTar.Member(name: "a", type: "0", mode: 0o644, modified: 1_000_000_000, data: Array("old".utf8)),
+                RawTar.Member(
+                    name: "link", type: "1", linkName: "a", mode: 0o600, modified: 1_200_000_000,
+                    data: Array("fresh".utf8), pax: ["size": "5"]),
+            ], to: archive)
+        let byTar = sandbox.file("by-tar")
+        try FileManager.default.createDirectory(at: byTar, withIntermediateDirectories: true)
+        try make("/usr/bin/tar", ["-xf", archive.path, "-C", byTar.path])
+
+        let result = await TestExtractor.extract(archive, as: .tar, into: sandbox.destination)
+
+        #expect(result.failure == nil)
+        expectLinked("link", "a", under: sandbox)
+        #expect(Disk.items(under: sandbox.destination) == Disk.items(under: byTar))
+        #expect(FileManager.default.contents(atPath: sandbox.destination.appendingPathComponent("a").path) == Data("fresh".utf8))
+        #expect(Disk.mode(of: "a", under: sandbox.destination) == Disk.mode(of: "a", under: byTar))
+        #expect(Disk.mode(of: "a", under: sandbox.destination) == 0o600 & ~Disk.umask())
+        #expect(Disk.modificationTime(of: "a", under: sandbox.destination) == 1_200_000_000)
+    }
+}
+
+/// Extracting in a helper process, as the app does, which can be ended whatever it's doing. A
+/// helper that hangs is a script that never answers: no archive is known to hang libarchive.
+@Suite
+struct ProcessTests {
+    /// A helper made of `script`, which gets the helper's arguments: $4 is the destination.
+    func helper(_ script: String, in sandbox: Sandbox) throws -> URL {
+        let helper = sandbox.file("helper-\(UUID().uuidString)")
+        try ("#!/bin/sh\n" + script + "\n").write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        return helper
+    }
+
+    func archive(in sandbox: Sandbox, quarantined: Bool = false) throws -> URL {
+        let archive = sandbox.file("a.zip")
+        try ArchiveWriter.write([Entry(path: "a.txt", kind: .file(Array("a".utf8)))], format: .zip, to: archive)
+        if quarantined {
+            Disk.setQuarantine(QuarantineTests.value, on: archive)
+        }
+        return archive
+    }
+
+    /// Cancelling an extraction whose helper doesn't answer ends it within a second, cancelled.
+    @Test
+    func cancelsAHelperThatDoesNotAnswerWithinASecond() async throws {
+        let sandbox = Sandbox()
+        let archive = try archive(in: sandbox)
+        let helper = try helper("exec /bin/sleep 60", in: sandbox)
+        let destination = sandbox.destination
+        let task = Task {
+            await ExtractionProcess.extract(archive, as: .zip, into: destination, helper: helper)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+
+        let clock = ContinuousClock()
+        let cancelled = clock.now
+        task.cancel()
+        let result = await task.value
+
+        #expect(result.failure == .cancelled)
+        #expect(clock.now - cancelled < .seconds(1))
+    }
+
+    /// A helper that says nothing for `stalledAfter` is ended, stalled, and what it said it
+    /// wrote and the destination get the archive's quarantine, which it didn't give them.
+    @Test
+    func endsAStalledHelper() async throws {
+        let sandbox = Sandbox()
+        let archive = try archive(in: sandbox, quarantined: true)
+        let helper = try helper(
+            #"/usr/bin/touch "$4/written"; echo '{"entry":{"_0":"written"}}'; exec /bin/sleep 60"#, in: sandbox)
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        let result = await ExtractionProcess.extract(
+            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1))
+
+        #expect(result.failure == .stalled)
+        #expect(clock.now - started < .seconds(3))
+        #expect(Disk.items(under: sandbox.destination).map(\.path) == ["written"])
+        for path in ["written", ""] {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(path.debugDescription)")
+        }
+    }
+
+    /// A helper that keeps saying it's alive isn't stalled, however long it takes.
+    @Test
+    func waitsForAHelperThatIsAlive() async throws {
+        let sandbox = Sandbox()
+        let archive = try archive(in: sandbox)
+        let helper = try helper(
+            #"for i in 1 2 3 4 5 6 7 8 9 10; do echo '{"alive":{}}'; /bin/sleep 0.2; done; echo '{"finished":{}}'"#,
+            in: sandbox)
+
+        let result = await ExtractionProcess.extract(
+            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1))
+
+        #expect(result.failure == nil)
+    }
+
+    /// A helper that ends without saying how the extraction went fails it, saying so.
+    @Test
+    func failsWhenTheHelperEndsUnexpectedly() async throws {
+        let sandbox = Sandbox()
+
+        let result = await ExtractionProcess.extract(
+            try archive(in: sandbox), as: .zip, into: sandbox.destination, helper: try helper("exit 3", in: sandbox))
+
+        #expect(result.failure == .processEnded("it exited with status 3."))
+    }
+
+    /// A helper that can't start fails the extraction, saying so, and extracts nothing.
+    @Test
+    func failsWhenTheHelperIsMissing() async throws {
+        let sandbox = Sandbox()
+
+        let result = await ExtractionProcess.extract(
+            try archive(in: sandbox), as: .zip, into: sandbox.destination, helper: sandbox.file("missing"))
+
+        guard case .processEnded = result.failure else {
+            Issue.record("Expected .processEnded, got \(result)")
+            return
+        }
+        #expect(Disk.items(under: sandbox.destination).isEmpty)
+    }
+
+    /// The helper extracts what the app would, and tells it each entry, in the order written.
+    @Test
+    func extractsAndTellsEachEntry() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("a.tar")
+        try ArchiveWriter.write(
+            [
+                Entry(path: "a", kind: .directory),
+                Entry(path: "a/b.txt", kind: .file(Array("b".utf8))),
+                Entry(path: "c\nd", kind: .file(Array("c".utf8))),
+            ], format: .pax, to: archive)
+        let told = Mutex<[String]>([])
+
+        let result = await ExtractionProcess.extract(
+            archive, as: .tar, into: sandbox.destination, helper: TestExtractor.helper,
+            onEntry: { path in told.withLock { $0.append(path) } })
+
+        #expect(result.failure == nil)
+        #expect(told.withLock { $0 } == ["a", "a/b.txt", "c\nd"])
+        #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["a", "a/b.txt", "c\nd"])
     }
 }

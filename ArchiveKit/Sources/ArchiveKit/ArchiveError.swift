@@ -1,7 +1,7 @@
 import Foundation
 
 /// Why an extraction failed.
-public enum ArchiveError: Error, Equatable, Sendable {
+public enum ArchiveError: Error, Equatable, Sendable, Codable {
     /// macOS's libarchive is older than 3.4, which first read RAR 5.
     case unsupportedLibrary(version: String)
     /// The folder to extract into doesn't exist, or isn't a folder.
@@ -22,6 +22,12 @@ public enum ArchiveError: Error, Equatable, Sendable {
     case unquarantined(path: String, errno: Int32)
     /// The task extracting was cancelled.
     case cancelled
+    /// The process extracting stopped making progress, as libarchive does looping inside one
+    /// call, and was ended.
+    case stalled
+    /// The process extracting ended without saying how the extraction went: it crashed, or
+    /// couldn't be started.
+    case processEnded(String)
 }
 
 extension ArchiveError: LocalizedError {
@@ -45,6 +51,10 @@ extension ArchiveError: LocalizedError {
                 "Couldn't quarantine \(path): \(String(cString: strerror(code)))"
             case .cancelled:
                 "Extraction was cancelled."
+            case .stalled:
+                "The extraction stopped making progress, and was ended."
+            case .processEnded(let reason):
+                "The extraction ended unexpectedly: \(reason)"
         }
     }
 }

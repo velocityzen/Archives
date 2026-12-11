@@ -1,5 +1,6 @@
 import ArchiveKit
 import Foundation
+import Synchronization
 import SwiftUI
 import Testing
 
@@ -36,28 +37,32 @@ struct DocumentTypeTests {
     }
 }
 
-/// Extracting an archive the app is given: every format without a tool installed, into a new
-/// folder beside the archive.
+/// Extracting an archive the app is given, of every format, with no tool installed: several
+/// items into a new folder beside the archive, a single folder or file beside it.
 @Suite
 final class ExtractionTests {
+    let workspace: URL
+    /// Where the archives are, as Downloads is: what's extracted goes here too.
     let folder: URL
     let contents = Data("archived\n".utf8)
 
     init() throws {
-        let temporary = FileManager.default.temporaryDirectory
+        workspace = FileManager.default.temporaryDirectory
             .appendingPathComponent("ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
-        folder = temporary
+        folder = workspace.appendingPathComponent("Downloads")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.removeItem(at: workspace)
     }
 
-    /// How a Mac makes an archive of a folder holding notes.txt, and RAR, which nothing on a Mac
-    /// writes, from libarchive's test suite.
+    /// How a Mac makes an archive, and RAR, which nothing on a Mac writes, from libarchive's
+    /// test suite: test.txt, testlink, testdir and testemptydir.
     enum Maker: String, CaseIterable, Sendable {
         case zip, sevenZip, tar, tarGz, tgz, tarBz2, tarXz, rar
+
+        static let writable = allCases.filter { $0 != .rar }
 
         var fileExtension: String {
             switch self {
@@ -73,12 +78,41 @@ final class ExtractionTests {
         }
     }
 
-    func make(_ maker: Maker, named name: String) throws -> URL {
+    /// What an archive holds at its top level.
+    enum Holding {
+        case notesAndTodo
+        case folder(String)
+        case notes
+        case nothing
+    }
+
+    /// An archive named `name` holding `holding`, with a file named `marked` beside notes.txt
+    /// when one's given, to tell its contents from another's.
+    func make(_ maker: Maker, named name: String, holding: Holding = .notesAndTodo, marked: String? = nil) throws -> URL {
         let archive = folder.appendingPathComponent("\(name).\(maker.fileExtension)")
-        let source = folder.appendingPathComponent("source-\(UUID().uuidString)")
+        let source = workspace.appendingPathComponent("source-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        FileManager.default.createFile(
-            atPath: source.appendingPathComponent("notes.txt").path, contents: contents)
+        if let marked {
+            var inside = source
+            if case .folder(let name) = holding {
+                inside = source.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+            }
+            FileManager.default.createFile(atPath: inside.appendingPathComponent(marked).path, contents: contents)
+        }
+        switch holding {
+            case .notesAndTodo:
+                FileManager.default.createFile(atPath: source.appendingPathComponent("notes.txt").path, contents: contents)
+                FileManager.default.createFile(atPath: source.appendingPathComponent("todo.txt").path, contents: contents)
+            case .folder(let name):
+                let inside = source.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: inside.appendingPathComponent("notes.txt").path, contents: contents)
+            case .notes:
+                FileManager.default.createFile(atPath: source.appendingPathComponent("notes.txt").path, contents: contents)
+            case .nothing:
+                break
+        }
 
         let noMetadata = ["COPYFILE_DISABLE": "1"]
         switch maker {
@@ -112,44 +146,270 @@ final class ExtractionTests {
         try #require(process.terminationStatus == 0, "\(tool) \(arguments)")
     }
 
-    /// Each archive format extracts into a folder named as the archive without its extension,
-    /// with tar.gz and the other compressed tars losing both parts.
-    @Test(arguments: Maker.allCases)
-    func extractsIntoAFolderBesideIt(_ maker: Maker) async throws {
-        let archive = try make(maker, named: "Photos")
-
-        let destination = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
-
-        #expect(destination.path == folder.appendingPathComponent("Photos").path)
-        let expected = maker == .rar ? "test.txt" : "notes.txt"
-        #expect(FileManager.default.fileExists(atPath: destination.appendingPathComponent(expected).path))
-        #expect(FileManager.default.fileExists(atPath: archive.path))
+    /// What's beside the archives, as readdir lists it, hidden names too.
+    func beside() throws -> Set<String> {
+        Set(try names(inFolder: folder).get())
     }
 
-    /// A compressed file extracts into a folder named as the file, holding the file.
-    @Test(arguments: ["gzip", "bzip2"])
-    func extractsACompressedFile(_ tool: String) async throws {
+    /// Several items extract into a folder named as the archive without its extension, with
+    /// tar.gz and the other compressed tars losing both parts.
+    @Test(arguments: Maker.allCases)
+    func extractsSeveralItemsIntoAFolder(_ maker: Maker) async throws {
+        let archive = try make(maker, named: "Photos")
+
+        let extracted = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+
+        #expect(extracted.path == folder.appendingPathComponent("Photos").path)
+        let expected: Set =
+            maker == .rar ? ["test.txt", "testlink", "testdir", "testemptydir"] : ["notes.txt", "todo.txt"]
+        #expect(Set(try names(inFolder: extracted).get()) == expected)
+        #expect(try beside() == [archive.lastPathComponent, "Photos"])
+    }
+
+    /// A single folder extracts beside the archive as it is, with no folder around it.
+    @Test(arguments: Maker.writable)
+    func extractsASingleFolderBesideIt(_ maker: Maker) async throws {
+        let archive = try make(maker, named: "Archive", holding: .folder("Photos"))
+
+        let extracted = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+
+        #expect(extracted.path == folder.appendingPathComponent("Photos").path)
+        #expect(FileManager.default.contents(atPath: extracted.appendingPathComponent("notes.txt").path) == contents)
+        #expect(try beside() == [archive.lastPathComponent, "Photos"])
+    }
+
+    /// A single file extracts beside the archive, unless the setting puts it in a folder.
+    @Test(arguments: Maker.writable, [false, true])
+    func extractsASingleFile(_ maker: Maker, inAFolder: Bool) async throws {
+        let archive = try make(maker, named: "Archive", holding: .notes)
+
+        let extracted = try await extractArchive(
+            at: archive, deleteAfterExtraction: false, folderForSingleFile: inAFolder
+        ).get()
+
+        let file = inAFolder ? "Archive/notes.txt" : "notes.txt"
+        #expect(extracted.path == folder.appendingPathComponent(inAFolder ? "Archive" : "notes.txt").path)
+        #expect(FileManager.default.contents(atPath: folder.appendingPathComponent(file).path) == contents)
+        #expect(try beside() == [archive.lastPathComponent, inAFolder ? "Archive" : "notes.txt"])
+    }
+
+    /// Finder's Compress keeps a folder's extended attributes in a __MACOSX folder beside it;
+    /// they're put back on its files, so the folder is still the archive's single item.
+    @Test
+    func extractsAFolderFinderCompressedBesideIt() async throws {
+        let source = workspace.appendingPathComponent("Photos")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let notes = source.appendingPathComponent("notes.txt")
+        FileManager.default.createFile(atPath: notes.path, contents: contents)
+        #expect(setxattr(notes.path, "com.example.tag", "tagged", 6, 0, 0) == 0)
+        let archive = folder.appendingPathComponent("Photos.zip")
+        try run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", source.path, archive.path])
+
+        let extracted = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+
+        #expect(extracted.path == folder.appendingPathComponent("Photos").path)
+        #expect(Set(try names(inFolder: extracted).get()) == ["notes.txt"])
+        var value = [UInt8](repeating: 0, count: 16)
+        let read = getxattr(extracted.appendingPathComponent("notes.txt").path, "com.example.tag", &value, 16, 0, 0)
+        #expect(read == 6 && String(decoding: value.prefix(6), as: UTF8.self) == "tagged")
+        #expect(try beside() == ["Photos.zip", "Photos"])
+    }
+
+    /// A single symlink stays in the new folder: moved, a relative one would point elsewhere.
+    @Test
+    func keepsASingleSymlinkInItsFolder() async throws {
+        let source = workspace.appendingPathComponent("source-link")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: source.appendingPathComponent("link").path, withDestinationPath: "../notes.txt")
+        let archive = folder.appendingPathComponent("Link.tar")
+        try run("/usr/bin/tar", ["-cf", archive.path, "-C", source.path, "link"], ["COPYFILE_DISABLE": "1"])
+
+        let extracted = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+
+        #expect(extracted.path == folder.appendingPathComponent("Link").path)
+        #expect(Set(try names(inFolder: extracted).get()) == ["link"])
+        #expect(try beside() == ["Link.tar", "Link"])
+    }
+
+    /// A single folder named as the archive takes its name, not the next one: the new folder
+    /// it was extracted into had that name only while it was there.
+    @Test
+    func givesASingleFolderTheArchivesName() async throws {
+        let archive = try make(.zip, named: "Photos", holding: .folder("Photos"))
+
+        let extracted = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+
+        #expect(extracted.path == folder.appendingPathComponent("Photos").path)
+        #expect(FileManager.default.fileExists(atPath: extracted.appendingPathComponent("notes.txt").path))
+        #expect(try beside() == ["Photos.zip", "Photos"])
+    }
+
+    /// A compressed file is a single file: it extracts beside the archive, or into a folder
+    /// named as it when the setting says so.
+    @Test(arguments: ["gzip", "bzip2"], [false, true])
+    func extractsACompressedFile(_ tool: String, inAFolder: Bool) async throws {
         let file = folder.appendingPathComponent("notes.txt")
         FileManager.default.createFile(atPath: file.path, contents: contents)
         try run("/usr/bin/\(tool)", [file.path])
         let archive = folder.appendingPathComponent(tool == "gzip" ? "notes.txt.gz" : "notes.txt.bz2")
 
-        let destination = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+        let extracted = try await extractArchive(
+            at: archive, deleteAfterExtraction: false, folderForSingleFile: inAFolder
+        ).get()
 
-        #expect(destination.path == folder.appendingPathComponent("notes.txt").path)
-        #expect(FileManager.default.contents(atPath: destination.appendingPathComponent("notes.txt").path) == contents)
+        #expect(extracted.path == file.path)
+        let written = inAFolder ? file.appendingPathComponent("notes.txt") : file
+        #expect(FileManager.default.contents(atPath: written.path) == contents)
+        #expect(try beside() == [archive.lastPathComponent, "notes.txt"])
     }
 
-    /// A folder already named as the archive is left alone: the next free name is used.
+    /// What's already there is left alone: the next free name is taken, with a file's number
+    /// before its extension.
     @Test
     func takesTheNextFreeName() async throws {
-        let archive = try make(.zip, named: "Photos")
-        try FileManager.default.createDirectory(
-            at: folder.appendingPathComponent("Photos"), withIntermediateDirectories: true)
+        for taken in ["Photos", "notes.txt", "Archive"] {
+            FileManager.default.createFile(atPath: folder.appendingPathComponent(taken).path, contents: nil)
+        }
+        let several = try make(.zip, named: "Photos")
+        let singleFolder = try make(.tar, named: "Archive", holding: .folder("Photos"))
+        let singleFile = try make(.tarGz, named: "Notes", holding: .notes)
 
-        let destination = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+        let first = try await extractArchive(at: several, deleteAfterExtraction: false).get()
+        let second = try await extractArchive(at: singleFolder, deleteAfterExtraction: false).get()
+        let third = try await extractArchive(at: singleFile, deleteAfterExtraction: false).get()
 
-        #expect(destination.path == folder.appendingPathComponent("Photos 1").path)
+        #expect(first.lastPathComponent == "Photos 1")
+        #expect(second.lastPathComponent == "Photos 2")
+        #expect(third.lastPathComponent == "notes 1.txt")
+        #expect(try beside() == [
+            "Photos", "notes.txt", "Archive", "Photos.zip", "Archive.tar", "Notes.tar.gz",
+            "Photos 1", "Photos 2", "notes 1.txt",
+        ])
+    }
+
+    /// Archives with one name extracted at once each get a folder of their own, with only
+    /// their own contents, and so do the single folders of one name moved out of theirs.
+    @Test(arguments: [false, true])
+    func extractsArchivesWithOneNameAtOnce(singleFolders: Bool) async throws {
+        var archives: [(URL, String)] = []
+        for (index, maker) in Maker.writable.enumerated() {
+            let marked = "only-\(index).txt"
+            let archive = singleFolders
+                ? try make(maker, named: "Archive \(index)", holding: .folder("Photos"), marked: marked)
+                : try make(maker, named: "Photos", marked: marked)
+            archives.append((archive, marked))
+        }
+
+        let extracted = await withTaskGroup(of: (String, URL?).self) { group in
+            for (archive, marked) in archives {
+                group.addTask {
+                    (marked, try? await extractArchive(at: archive, deleteAfterExtraction: false).get())
+                }
+            }
+            var extracted: [String: URL?] = [:]
+            for await (marked, folder) in group {
+                extracted[marked] = folder
+            }
+            return extracted
+        }
+
+        let folders = extracted.values.compactMap { $0?.lastPathComponent }
+        #expect(folders.count == archives.count)
+        #expect(Set(folders).count == archives.count)
+        for (marked, folder) in extracted {
+            let names = try #require(folder.map { try names(inFolder: $0).get() }, "\(marked)")
+            let expected: Set = singleFolders ? ["notes.txt", marked] : ["notes.txt", "todo.txt", marked]
+            #expect(Set(names) == expected, "\(marked)")
+        }
+        #expect(try beside().filter { $0.hasPrefix(".") }.isEmpty)
+    }
+
+    /// An archive with nothing in it leaves its new folder, empty, to show it was extracted.
+    @Test
+    func keepsTheFolderOfAnEmptyArchive() async throws {
+        let archive = try make(.tar, named: "Empty", holding: .nothing)
+
+        let extracted = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+
+        #expect(extracted.path == folder.appendingPathComponent("Empty").path)
+        #expect(try names(inFolder: extracted).get().isEmpty)
+    }
+
+    /// A single folder moved beside a quarantined archive keeps the archive's quarantine.
+    @Test
+    func keepsTheQuarantineOfASingleFolder() async throws {
+        let archive = try make(.zip, named: "Archive", holding: .folder("Photos"))
+        let quarantine = "0083;6759f1a0;Safari;"
+        setxattr(archive.path, "com.apple.quarantine", quarantine, quarantine.utf8.count, 0, 0)
+
+        let extracted = try await extractArchive(at: archive, deleteAfterExtraction: false).get()
+
+        for item in [extracted, extracted.appendingPathComponent("notes.txt")] {
+            var value = [UInt8](repeating: 0, count: 256)
+            let read = getxattr(item.path, "com.apple.quarantine", &value, value.count, 0, 0)
+            #expect(read > 0 && String(decoding: value.prefix(read), as: UTF8.self) == quarantine, "\(item.path)")
+        }
+    }
+
+    /// The app's umask, from the mode a new file gets: read as macOS reads it, by setting it
+    /// and setting it back, it would change.
+    static func umask(probing folder: URL) -> mode_t {
+        let probe = folder.appendingPathComponent("umask-\(UUID().uuidString)").path
+        let file = open(probe, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o777)
+        guard file >= 0 else { return 0o7777 }
+        defer {
+            close(file)
+            unlink(probe)
+        }
+        var status = stat()
+        fstat(file, &status)
+        return ~status.st_mode & 0o777
+    }
+
+    /// Extractions at once leave the app's umask as it was all the while: they run in
+    /// processes of their own, where libarchive sets it to 0 and back for every entry. Sampling
+    /// can miss a moment at 0, so the test also checks that no extraction ran in the app.
+    @Test
+    func leavesTheAppsUmaskAlone() async throws {
+        let source = workspace.appendingPathComponent("many")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        for index in 0..<500 {
+            FileManager.default.createFile(atPath: source.appendingPathComponent("\(index).txt").path, contents: contents)
+        }
+        var archives: [URL] = []
+        for index in 0..<8 {
+            let archive = folder.appendingPathComponent("Many \(index).tar")
+            try run("/usr/bin/tar", ["-cf", archive.path, "-C", source.path, "."], ["COPYFILE_DISABLE": "1"])
+            archives.append(archive)
+        }
+        let probes = workspace.appendingPathComponent("probes")
+        try FileManager.default.createDirectory(at: probes, withIntermediateDirectories: true)
+        let before = Self.umask(probing: probes)
+        let extractionsBefore = Extractor.extractionsInThisProcess
+
+        let sampling = Task.detached {
+            var seen = Set<mode_t>()
+            while !Task.isCancelled {
+                seen.insert(Self.umask(probing: probes))
+            }
+            return seen
+        }
+        await withTaskGroup { group in
+            for archive in archives {
+                group.addTask {
+                    _ = await extractArchive(at: archive, deleteAfterExtraction: false)
+                }
+            }
+        }
+        sampling.cancel()
+        let seen = await sampling.value
+
+        #expect(seen == [before])
+        #expect(Extractor.extractionsInThisProcess == extractionsBefore)
+        for index in 0..<8 {
+            #expect(try names(inFolder: folder.appendingPathComponent("Many \(index)")).get().count == 500)
+        }
     }
 
     /// With deleteAfterExtraction, the archive goes once it's extracted, and stays when the
@@ -184,7 +444,7 @@ final class ExtractionTests {
             Issue.record("Expected an unsupported format, got \(result)")
             return
         }
-        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes").path))
+        #expect(try beside() == ["notes.txt"])
         #expect(!ArchiveRegistry.isSupported(url: file))
         #expect(ArchiveRegistry.isSupported(url: folder.appendingPathComponent("A.TAR.GZ")))
     }
@@ -197,16 +457,18 @@ final class ExtractionTests {
 struct PreferenceTests {
     /// A setting reads its default with nothing stored, and what's stored after it's changed.
     /// The store is the test's own: the tests run in the app, whose settings are the user's.
-    @Test(arguments: [Preferences.deleteAfterExtraction, Preferences.quitAfterExtraction])
+    /// A suite named by an absolute path is kept in a file at that path, so the store is in a
+    /// temporary folder, not ~/Library/Preferences, where the system writes a suite's file in
+    /// the background and would put it back after the test removed it.
+    @Test(arguments: [
+        Preferences.deleteAfterExtraction, Preferences.quitAfterExtraction, Preferences.folderForSingleFile,
+    ])
     func readsItsDefaultUntilChanged(_ preference: Preference<Bool>) throws {
-        let suite = "ArchivesTests-\(UUID().uuidString)"
-        let store = try #require(UserDefaults(suiteName: suite))
-        defer {
-            // Emptied, the suite still leaves its file.
-            store.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(
-                at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
-        }
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try #require(UserDefaults(suiteName: folder.appending(path: "settings").path))
 
         let setting = AppStorage(preference, store: store)
         #expect(setting.wrappedValue == preference.defaultValue, "\(preference.key)")
@@ -215,10 +477,59 @@ struct PreferenceTests {
         #expect(setting.wrappedValue == !preference.defaultValue, "\(preference.key)")
     }
 
-    /// A new install quits once its extractions succeed, and keeps the archives.
+    /// A new install quits once its extractions succeed, keeps the archives, and puts a single
+    /// file beside its archive.
     @Test
     func quitsAndKeepsArchivesByDefault() {
         #expect(Preferences.quitAfterExtraction.defaultValue)
         #expect(!Preferences.deleteAfterExtraction.defaultValue)
+        #expect(!Preferences.folderForSingleFile.defaultValue)
+    }
+}
+
+/// The queue extracts up to its limit of archives at once, and every one it's given.
+@Suite
+@MainActor
+struct QueueTests {
+    /// A store of the test's own, which doesn't quit the app once the queue is done: the tests
+    /// run in it.
+    static func store(in folder: URL) throws -> UserDefaults {
+        let store = try #require(UserDefaults(suiteName: folder.appending(path: "settings").path))
+        store.set(false, forKey: Preferences.quitAfterExtraction.key)
+        return store
+    }
+
+    /// No more than the limit extract at once, the limit is reached when the queue is longer,
+    /// and every archive queued is extracted.
+    @Test(arguments: [1, 3])
+    func extractsUpToTheLimitAtOnce(limit: Int) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let running = Mutex((now: 0, most: 0))
+        let state = ArchivesState(store: try Self.store(in: folder), limit: limit) { url, _, _ in
+            running.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+            try? await Task.sleep(for: .milliseconds(50))
+            running.withLock { $0.now -= 1 }
+            return .success(url.deletingPathExtension())
+        }
+
+        state.enqueue((0..<10).map { folder.appending(path: "archive \($0).zip") })
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        while !state.hasCompleted, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(state.hasCompleted)
+        #expect(state.items.count == 10)
+        #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
+        #expect(running.withLock { $0.most } == limit)
+    }
+
+    /// The limit is one fewer than the Mac's active cores, and at least one.
+    @Test
+    func leavesACoreFree() {
+        #expect(ArchivesState.extractionLimit == max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
     }
 }

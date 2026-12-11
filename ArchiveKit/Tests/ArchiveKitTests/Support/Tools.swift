@@ -40,9 +40,14 @@ enum Fixtures {
         folder.appendingPathComponent(name)
     }
 
+    /// A RAR 5 macOS's tar never finishes: it skips each of the entries with no name libarchive
+    /// reads from it, and there's always another. ArchiveKit fails it at the second.
+    static let hanging = "test_read_format_rar5_bad_window_sz_in_mltarc_file.rar"
+
+    /// Every fixture but the one tar never finishes.
     static var names: [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
-            .filter { $0.hasPrefix("test_read_format_") }
+            .filter { $0.hasPrefix("test_read_format_") && $0 != hanging }
             .sorted()
     }
 }
@@ -58,7 +63,7 @@ func extract(
     await withCheckedContinuation { continuation in
         let first = FirstResult(continuation)
         Task.detached {
-            first.resume(await Extractor.extract(source, as: format, into: destination))
+            first.resume(await TestExtractor.extract(source, as: format, into: destination))
         }
         Task.detached {
             try? await Task.sleep(for: limit)

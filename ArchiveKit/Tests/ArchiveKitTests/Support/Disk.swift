@@ -181,6 +181,16 @@ enum Disk {
         }
     }
 
+    /// The device and inode of the item at `relative` under `root`, not of what a symlink
+    /// points to: two paths with the same are hard links to one item.
+    static func identity(of relative: String, under root: URL) -> [UInt64]? {
+        at(relative, under: root) { folder, name in
+            var status = stat()
+            return fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0
+                ? [UInt64(status.st_dev), status.st_ino] : nil
+        }
+    }
+
     /// The permissions of the item at `relative` under `root`.
     static func mode(of relative: String, under root: URL) -> Int? {
         at(relative, under: root) { folder, name in

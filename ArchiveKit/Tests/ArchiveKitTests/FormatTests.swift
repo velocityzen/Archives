@@ -74,7 +74,7 @@ struct FormatTests {
         let archive = sandbox.file("archive.\(maker.format.fileExtensions[0])")
         try maker.make(archive, of: source)
 
-        let result = await Extractor.extract(archive, as: maker.format, into: sandbox.destination)
+        let result = await TestExtractor.extract(archive, as: maker.format, into: sandbox.destination)
 
         try result.get()
         #expect(Disk.items(under: sandbox.destination) == Disk.items(under: source))
@@ -91,7 +91,7 @@ struct FormatTests {
         try make("/usr/bin/\(tool)", ["-k", file.path])
         let archive = sandbox.file("Café notes.txt.\(format.fileExtensions[0])")
 
-        try await Extractor.extract(archive, as: format, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: format, into: sandbox.destination).get()
 
         #expect(
             Disk.items(under: sandbox.destination)
@@ -106,7 +106,7 @@ struct FormatTests {
         let archive = sandbox.file("plain.txt.\(format.fileExtensions[0])")
         FileManager.default.createFile(atPath: archive.path, contents: Data("plain text".utf8))
 
-        let result = await Extractor.extract(archive, as: format, into: sandbox.destination)
+        let result = await TestExtractor.extract(archive, as: format, into: sandbox.destination)
 
         #expect(result.failure == .notCompressed)
         #expect(Disk.items(under: sandbox.destination).isEmpty)
@@ -127,7 +127,7 @@ struct FormatTests {
         try make("/usr/bin/ditto", ["-ck", "--sequesterRsrc", "--keepParent",
             source.appendingPathComponent("pkg").path, archive.path])
 
-        try await Extractor.extract(archive, as: .zip, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
 
         let extracted = sandbox.destination.appendingPathComponent("pkg/tagged.txt")
         #expect(
@@ -148,7 +148,7 @@ struct FormatTests {
             names.map { Entry(path: "\($0)/\($0).txt", kind: .file(Array($0.utf8))) },
             format: format, to: archive)
 
-        try await Extractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination)
+        try await TestExtractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination)
             .get()
 
         let expected = Set(names.flatMap { name in
@@ -175,7 +175,7 @@ struct ZipBackslashTests {
             ],
             format: .zip, to: archive)
 
-        try await Extractor.extract(archive, as: .zip, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
 
         #expect(
             Disk.items(under: sandbox.destination) == [
@@ -194,7 +194,7 @@ struct ZipBackslashTests {
             [Entry(path: "..\\..\\escaped", kind: .file(Array("x".utf8)))], format: .zip, to: archive)
         let before = sandbox.outside()
 
-        let result = await Extractor.extract(archive, as: .zip, into: sandbox.destination)
+        let result = await TestExtractor.extract(archive, as: .zip, into: sandbox.destination)
 
         #expect(result.failure == .unsafePath("../../escaped"))
         #expect(sandbox.outside() == before)
@@ -216,7 +216,7 @@ struct TarAppleDoubleTests {
             ],
             format: .pax, to: archive)
 
-        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         #expect(
             Disk.items(under: sandbox.destination) == [
@@ -231,7 +231,7 @@ struct TarAppleDoubleTests {
         let archive = sandbox.file("mac.tar")
         try ArchiveWriter.write([Entry(path: "._notes", kind: .file([0]))], format: .pax, to: archive)
 
-        let result = await Extractor.extract(archive, as: .tar, into: sandbox.destination)
+        let result = await TestExtractor.extract(archive, as: .tar, into: sandbox.destination)
 
         #expect(result.failure == .unreadable("Truncated tar archive"))
     }

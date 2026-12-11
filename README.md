@@ -20,7 +20,9 @@ A lightweight macOS app for extracting archives. Drop files onto the window or d
 | Gzip | `.gz` |
 | Bzip2 | `.bz2` |
 
-Every format is extracted by ArchiveKit, with the libarchive macOS ships: nothing needs to be installed. An archive goes into a new folder beside it, named as the archive without its extension. What's extracted from a downloaded, quarantined archive is quarantined too, so Gatekeeper checks it, and an entry that would be written outside that folder, through `..` or a symlink, ends the extraction.
+Every format is extracted by ArchiveKit, with the libarchive macOS ships: nothing needs to be installed. An archive holding several items goes into a new folder beside it, named as the archive without its extension. A single folder goes beside the archive as it is, and so does a single file, unless "New folder for a single file" is on in Settings. What's extracted from a downloaded, quarantined archive is quarantined too, so Gatekeeper checks it, and an entry that would be written outside the folder it's extracted into, through `..` or a symlink, ends the extraction.
+
+Archives dropped together extract at the same time, up to one fewer than the Mac's cores. Each extracts in a process of its own, the app's own executable started to extract, which is ended if it stops making progress. libarchive sets the umask of the process it runs in to 0 and back, so the app's own umask is never touched.
 
 ## Building
 
@@ -28,6 +30,12 @@ Archives needs macOS 27 and Xcode 27. Open `Archives.xcodeproj` in Xcode and bui
 
 ```bash
 swift test --package-path ArchiveKit
+```
+
+They run in the test process by default. To run them all through a helper process, as the app extracts:
+
+```bash
+ARCHIVEKIT_TESTS_IN_HELPER=1 swift test --package-path ArchiveKit
 ```
 
 ## Adding New File Formats

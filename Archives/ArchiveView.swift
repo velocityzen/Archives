@@ -76,7 +76,7 @@ struct ArchiveView: View {
 
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(state.items.filter { $0.status != .extracting }.reversed()) {
+                        ForEach(state.items.filter { $0.id != state.currentItem?.id }.reversed()) {
                             item in
                             queueItemRow(item)
                             Divider()
@@ -97,12 +97,24 @@ struct ArchiveView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
 
-            if state.pendingCount > 0 {
-                Text("\(state.pendingCount) more in queue")
+            if let others = othersCaption {
+                Text(others)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// The other archives extracting and waiting, beside the one shown, if any.
+    private var othersCaption: String? {
+        var parts: [String] = []
+        if state.extractingCount > 1 {
+            parts.append("\(state.extractingCount - 1) more extracting")
+        }
+        if state.pendingCount > 0 {
+            parts.append("\(state.pendingCount) in queue")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     private func queueItemRow(_ item: ArchiveItem) -> some View {

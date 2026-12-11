@@ -13,11 +13,18 @@ public enum Extractor {
         LibArchive.version
     }
 
+    /// How many extractions this process has run itself, rather than in a helper: libarchive
+    /// sets the umask of the process it runs in to 0 and back, so an app that extracts only in
+    /// helpers checks that this stays 0.
+    public static var extractionsInThisProcess: Int {
+        Extraction.started.load(ordering: .relaxed)
+    }
+
     /// Extracts `source`, a file of `format`, into `destination`, a folder that exists.
     ///
     /// - An archive's entries go under `destination` as they're named. An absolute path is read
     ///   as relative, and a path with `..` fails the extraction, as does an entry written
-    ///   through a symlink.
+    ///   through a symlink. A hard link is made at any depth, to what's under `destination`.
     /// - A compressed file is extracted as its name without the format's extension.
     /// - When `source` is quarantined, what's extracted from it gets its quarantine, the folders
     ///   its entries are in and `destination` too, whether the extraction succeeds or not.
@@ -69,14 +76,21 @@ final class Cancellation: Sendable {
 
 /// One extraction, run synchronously on one thread.
 struct Extraction {
+    /// How many have started in this process.
+    static let started = Atomic<Int>(0)
+
     let source: String
     let format: ArchiveFormat
     let destination: String
     let onEntry: @Sendable (String) -> Void
     let cancellation: Cancellation
+    /// Called between entries and blocks of data: what a process extracting tells the app
+    /// it's alive by.
+    var onProgress: () -> Void = {}
 
     func run() -> Result<Void, ArchiveError> {
-        withUTF8Names {
+        Self.started.add(1, ordering: .relaxed)
+        return withUTF8Names {
             LibArchive.checkVersion()
                 .flatMap { realDestination() }
                 .flatMap { root in
@@ -128,17 +142,21 @@ struct Extraction {
                     return .failure(.encrypted)
                 }
                 return place(entry, under: root)
-                    .flatMap { relative in
+                    .flatMap { placed in
                         // The destination itself, such as tar's "./": nothing to write.
-                        guard let relative else {
+                        guard let placed else {
                             return .success(())
                         }
+                        let relative = placed.path
                         // The mode tar restores for anyone but root: without setuid, setgid
                         // or sticky bits, and with the umask applied.
                         archive_entry_set_perm(entry, archive_entry_perm(entry) & 0o777 & ~umask)
                         extracted.insert(relative)
                         folders[relative] = Folder(entry)
                         onEntry(relative)
+                        if let target = placed.hardlink {
+                            return link(entry, from: reader, at: relative, to: target, under: root, umask: umask)
+                        }
                         return write(entry, from: reader, to: writer, path: relative)
                     }
             }
@@ -149,6 +167,7 @@ struct Extraction {
                 guard !cancellation.isCancelled else {
                     return .failure(.cancelled)
                 }
+                onProgress()
                 let status = archive_read_next_header(reader, &entry)
                 if status == ARCHIVE_EOF {
                     break
@@ -182,10 +201,16 @@ struct Extraction {
         }
     }
 
-    /// Points the entry, and the entry it's a hard link to, under `root`, and returns its path
-    /// relative to `root`, or `nil` when it's `root` itself.
+    /// Where an entry goes, relative to the destination, and the path it's a hard link to.
+    private struct Placed {
+        let path: String
+        let hardlink: String?
+    }
+
+    /// Points the entry under `root`, and returns its path relative to `root`, with the path
+    /// it's a hard link to, or `nil` when it's `root` itself.
     private func place(_ entry: OpaquePointer, under root: String) -> Result<
-        String?, ArchiveError
+        Placed?, ArchiveError
     > {
         switch format.layout {
             case .compressedFile:
@@ -195,7 +220,7 @@ struct Extraction {
                 archive_entry_set_filetype(entry, UInt32(S_IFREG))
                 archive_entry_set_perm(entry, 0o644)
                 archive_entry_set_pathname_utf8(entry, root + "/" + name)
-                return .success(name)
+                return .success(Placed(path: name, hardlink: nil))
 
             case .archive:
                 return LibArchive.pathname(entry)
@@ -204,29 +229,84 @@ struct Extraction {
                         guard let relative else {
                             return .success(nil)
                         }
-                        return placeHardlink(entry, under: root).map {
+                        return hardlinkTarget(entry).map { target in
                             archive_entry_set_pathname_utf8(entry, root + "/" + relative)
-                            return relative
+                            return Placed(path: relative, hardlink: target)
                         }
                     }
         }
     }
 
-    /// A hard link has to name something extracted before it, under `root`.
-    private func placeHardlink(_ entry: OpaquePointer, under root: String) -> Result<
-        Void, ArchiveError
-    > {
+    /// The path the entry is a hard link to, relative to the destination, if it's one. It has
+    /// to name something under the destination, which isn't the destination itself.
+    private func hardlinkTarget(_ entry: OpaquePointer) -> Result<String?, ArchiveError> {
         guard let target = LibArchive.hardlink(entry) else {
-            return .success(())
+            return .success(nil)
         }
         return EntryPath.relative(target)
             .flatMap { relative in
                 guard let relative else {
                     return .failure(.unsafePath(target))
                 }
-                archive_entry_set_hardlink_utf8(entry, root + "/" + relative)
-                return .success(())
+                return .success(relative)
             }
+    }
+
+    /// Makes the hard link at `path` to `target`, rather than libarchive, and writes the data
+    /// it carries, if any, into the linked file: see ``Hardlink``.
+    private func link(
+        _ entry: OpaquePointer,
+        from reader: OpaquePointer,
+        at path: String,
+        to target: String,
+        under root: String,
+        umask: mode_t
+    ) -> Result<Void, ArchiveError> {
+        let carriesData = archive_entry_size_is_set(entry) != 0 && archive_entry_size(entry) > 0
+        return Hardlink(root: root, umask: umask).make(path, to: target, opening: carriesData)
+            .flatMap { file in
+                guard let file else {
+                    return .success(())
+                }
+                defer { close(file) }
+                return copyData(from: reader, into: file, size: archive_entry_size(entry), path: path)
+                    .flatMap { Hardlink.finish(file, as: entry, for: path) }
+            }
+    }
+
+    /// Writes the entry's data from `reader` into `file`, at the offsets it's read at, and makes
+    /// the file `size` long, as a sparse file ending in a hole is.
+    private func copyData(from reader: OpaquePointer, into file: Int32, size: Int64, path: String)
+        -> Result<Void, ArchiveError>
+    {
+        var buffer: UnsafeRawPointer?
+        var count = 0
+        var offset: Int64 = 0
+        while true {
+            guard !cancellation.isCancelled else {
+                return .failure(.cancelled)
+            }
+            onProgress()
+            let status = archive_read_data_block(reader, &buffer, &count, &offset)
+            if status == ARCHIVE_EOF {
+                break
+            }
+            guard status >= ARCHIVE_WARN else {
+                return .failure(LibArchive.readFailure(reader))
+            }
+            var written = 0
+            while written < count, let buffer {
+                let wrote = pwrite(file, buffer + written, count - written, off_t(offset) + off_t(written))
+                guard wrote > 0 else {
+                    return .failure(.unwritable(path: path, errno: errno))
+                }
+                written += wrote
+            }
+        }
+        guard ftruncate(file, off_t(size)) == 0 else {
+            return .failure(.unwritable(path: path, errno: errno))
+        }
+        return .success(())
     }
 
     private func write(
@@ -249,6 +329,7 @@ struct Extraction {
             guard !cancellation.isCancelled else {
                 return .failure(.cancelled)
             }
+            onProgress()
             let status = archive_read_data_block(reader, &buffer, &size, &offset)
             if status == ARCHIVE_EOF {
                 break

@@ -17,14 +17,67 @@ public enum ExtractionProcess {
     /// The argument a helper is started with, before the archive, its format and the folder.
     public static let argument = "--archivekit-extract"
 
-    /// What the helper tells the process that started it, a line of JSON each.
-    enum Message: Codable {
-        /// An entry, by its path, about to be written.
+    /// What the helper tells the process that started it: a byte for what it is, then what it
+    /// carries, and a NUL. A path has no NUL in it, and JSON has none outside a string, where
+    /// it's escaped.
+    enum Message: Equatable {
+        /// An entry, by its path, about to be written: "e" and the path's UTF-8.
         case entry(String)
-        /// Still extracting, told at most every quarter second.
+        /// Still extracting, told at most every quarter second: "a".
         case alive
-        /// Done, with the failure, or `nil` when it succeeded.
+        /// Done, with the failure, or `nil` when it succeeded: "f", or "x" and the failure as
+        /// JSON.
         case finished(ArchiveError?)
+
+        static let end: UInt8 = 0
+
+        /// The message's bytes, its NUL too.
+        var encoded: [UInt8] {
+            switch self {
+                case .entry(let path): [UInt8(ascii: "e")] + Array(path.utf8) + [Self.end]
+                case .alive: [UInt8(ascii: "a"), Self.end]
+                case .finished(nil): [UInt8(ascii: "f"), Self.end]
+                case .finished(let failure?):
+                    [UInt8(ascii: "x")] + ((try? JSONEncoder().encode(failure)).map(Array.init) ?? []) + [Self.end]
+            }
+        }
+
+        /// The message in `bytes`, without its NUL, or `nil` when it's none.
+        static func decode(_ bytes: ArraySlice<UInt8>) -> Message? {
+            guard let kind = bytes.first else {
+                return nil
+            }
+            let carried = bytes.dropFirst()
+            switch kind {
+                case UInt8(ascii: "e"): return .entry(String(decoding: carried, as: UTF8.self))
+                case UInt8(ascii: "a"): return carried.isEmpty ? .alive : nil
+                case UInt8(ascii: "f"): return carried.isEmpty ? .finished(nil) : nil
+                case UInt8(ascii: "x"):
+                    return (try? JSONDecoder().decode(ArchiveError.self, from: Data(carried))).map { .finished($0) }
+                default: return nil
+            }
+        }
+    }
+
+    /// Messages as the app reads them from the helper, in pieces of any size, as reads of a
+    /// pipe return them.
+    struct Reader {
+        /// What's been read and not yet decoded: the start of a message that ends in a read
+        /// after.
+        private(set) var pending: [UInt8] = []
+
+        /// Takes `bytes`, as a read returned them, and calls `each` with every message they
+        /// end, in order: `nil` for one that's none.
+        mutating func read(_ bytes: ArraySlice<UInt8>, _ each: (Message?) -> Void) {
+            pending.append(contentsOf: bytes)
+            var start = pending.startIndex
+            while let end = pending[start...].firstIndex(of: Message.end) {
+                each(Message.decode(pending[start..<end]))
+                start = end + 1
+            }
+            // Once a read, so what's left moves once, however many messages came.
+            pending.removeFirst(start)
+        }
     }
 
     // MARK: - The helper
@@ -60,9 +113,10 @@ public enum ExtractionProcess {
             source: arguments[2],
             format: format,
             destination: arguments[4],
-            onEntry: { output.send(.entry($0)) },
+            onEntry: { output.send(entry: $0) },
             cancellation: cancellation,
-            onProgress: { output.alive() }
+            onProgress: { output.alive() },
+            ownsProcess: true
         )
         switch extraction.run() {
             case .success: output.send(.finished(nil))
@@ -86,24 +140,42 @@ public enum ExtractionProcess {
     }
 
     /// Writes messages to standard output, `alive` no more than every quarter second.
+    ///
+    /// Each entry is written as it comes, before the entry is: when the helper is ended, the app
+    /// quarantines what it was told of, which has to be everything written.
     private final class Output: Sendable {
         private let lastAlive = Mutex(ContinuousClock.now)
 
         func send(_ message: Message) {
-            guard var line = try? JSONEncoder().encode(message) else {
-                return
-            }
-            line.append(UInt8(ascii: "\n"))
-            line.withUnsafeBytes { bytes in
-                var offset = 0
-                while offset < bytes.count {
-                    let wrote = write(STDOUT_FILENO, bytes.baseAddress! + offset, bytes.count - offset)
-                    if wrote < 0 {
-                        guard errno == EINTR else { return }
-                        continue
-                    }
-                    offset += wrote
+            write(message.encoded[...])
+        }
+
+        /// Writes an entry's message from the path's own bytes, without making an array of them.
+        func send(entry path: String) {
+            var path = path
+            path.withUTF8 { bytes in
+                withUnsafeTemporaryAllocation(of: UInt8.self, capacity: bytes.count + 2) { message in
+                    message[0] = UInt8(ascii: "e")
+                    _ = UnsafeMutableBufferPointer(rebasing: message[1...]).initialize(from: bytes)
+                    message[bytes.count + 1] = Message.end
+                    write(UnsafeRawBufferPointer(message))
                 }
+            }
+        }
+
+        private func write(_ bytes: ArraySlice<UInt8>) {
+            bytes.withUnsafeBytes { write($0) }
+        }
+
+        private func write(_ bytes: UnsafeRawBufferPointer) {
+            var offset = 0
+            while offset < bytes.count {
+                let wrote = Darwin.write(STDOUT_FILENO, bytes.baseAddress! + offset, bytes.count - offset)
+                if wrote < 0 {
+                    guard errno == EINTR else { return }
+                    continue
+                }
+                offset += wrote
             }
         }
 
@@ -216,7 +288,7 @@ public enum ExtractionProcess {
             var ending: Ending?
             var lastHeard = ContinuousClock.now
             var cancelledAt: ContinuousClock.Instant?
-            var pending: [UInt8] = []
+            var reader = Reader()
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
 
             while true {
@@ -230,11 +302,8 @@ public enum ExtractionProcess {
                     }
                     if count > 0 {
                         lastHeard = now
-                        pending += buffer.prefix(count)
-                        while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
-                            let line = Data(pending[..<newline])
-                            pending.removeSubrange(...newline)
-                            switch try? JSONDecoder().decode(Message.self, from: line) {
+                        reader.read(buffer[..<count]) { message in
+                            switch message {
                                 case .entry(let path):
                                     entries.insert(path)
                                     onEntry(path)

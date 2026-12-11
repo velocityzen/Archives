@@ -141,7 +141,7 @@ struct ModeTests {
         #expect(Disk.mode(of: "private", under: sandbox.destination) == 0o700 & ~Disk.umask())
     }
 
-    /// A folder keeps its entry's time and mode when more is written in it after its entry.
+    /// A folder keeps its entry's times and mode when more is written in it after its entry.
     @Test
     func keepsAFolderTimeWhenMoreIsWrittenInIt() async throws {
         let sandbox = Sandbox()
@@ -149,18 +149,19 @@ struct ModeTests {
         try ArchiveWriter.write(
             [
                 Entry(path: "folder/first", kind: .file(Array("1".utf8))),
-                Entry(path: "folder", kind: .directory, modified: 315_619_200, permissions: 0o750),
+                Entry(path: "folder", kind: .directory, modified: 315_619_200, permissions: 0o750, created: 283_996_800),
                 Entry(path: "folder/second", kind: .file(Array("2".utf8))),
             ],
-            format: .pax, to: archive)
+            format: .paxFull, to: archive)
 
         try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         #expect(Disk.modificationTime(of: "folder", under: sandbox.destination) == 315_619_200)
+        #expect(Disk.creationTime(of: "folder", under: sandbox.destination) == 283_996_800)
         #expect(Disk.mode(of: "folder", under: sandbox.destination) == 0o750 & ~Disk.umask())
     }
 
-    /// A folder deeper than a path can name, past PATH_MAX, keeps its entry's time and mode.
+    /// A folder deeper than a path can name, past PATH_MAX, keeps its entry's times and mode.
     @Test
     func keepsAFolderTimePastTheLongestPath() async throws {
         let sandbox = Sandbox()
@@ -169,15 +170,16 @@ struct ModeTests {
         let path = [name, name, name, name, "folder"].joined(separator: "/")
         try ArchiveWriter.write(
             [
-                Entry(path: path, kind: .directory, modified: 315_619_200, permissions: 0o700),
+                Entry(path: path, kind: .directory, modified: 315_619_200, permissions: 0o700, created: 283_996_800),
                 Entry(path: path + "/file", kind: .file(Array("f".utf8))),
             ],
-            format: .pax, to: archive)
+            format: .paxFull, to: archive)
         #expect(sandbox.destination.path.utf8.count + path.utf8.count > Int(PATH_MAX))
 
         try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
         #expect(Disk.modificationTime(of: path, under: sandbox.destination) == 315_619_200)
+        #expect(Disk.creationTime(of: path, under: sandbox.destination) == 283_996_800)
         #expect(Disk.mode(of: path, under: sandbox.destination) == 0o700 & ~Disk.umask())
     }
 
@@ -256,6 +258,36 @@ struct QuarantineTests {
 
         let paths = Disk.items(under: sandbox.destination).map(\.path)
         #expect(paths.count == 7)
+        for path in paths + [""] {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) == Array(Self.value.utf8), "\(path)")
+        }
+    }
+
+    /// What's extracted through a name that differs only in case or Unicode normalization
+    /// from the folder on disk, as APFS reads names, gets the quarantine: it's the same folder,
+    /// but a folder's listing names it only as it was made.
+    @Test
+    func quarantinesWhatIsNamedAnotherWay() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("download.tar")
+        let composed = "caf\u{E9}"
+        let decomposed = "cafe\u{301}"
+        try ArchiveWriter.write(
+            [
+                Entry(path: "Folder/one", kind: .file(Array("1".utf8))),
+                Entry(path: "folder/two", kind: .file(Array("2".utf8))),
+                Entry(path: "FOLDER/three/four", kind: .file(Array("4".utf8))),
+                Entry(path: composed + "/five", kind: .file(Array("5".utf8))),
+                Entry(path: decomposed + "/six", kind: .file(Array("6".utf8))),
+            ],
+            format: .pax, to: archive)
+        #expect(Array(composed.utf8) != Array(decomposed.utf8))
+        Disk.setQuarantine(Self.value, on: archive)
+
+        try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
+
+        let paths = Disk.items(under: sandbox.destination).map(\.path)
+        #expect(paths.count == 8)
         for path in paths + [""] {
             #expect(Disk.quarantine(of: path, under: sandbox.destination) == Array(Self.value.utf8), "\(path)")
         }
@@ -637,7 +669,7 @@ struct ProcessTests {
         let sandbox = Sandbox()
         let archive = try archive(in: sandbox, quarantined: true)
         let helper = try helper(
-            #"/usr/bin/touch "$4/written"; echo '{"entry":{"_0":"written"}}'; exec /bin/sleep 60"#, in: sandbox)
+            #"/usr/bin/touch "$4/written"; printf 'ewritten\000'; exec /bin/sleep 60"#, in: sandbox)
         let clock = ContinuousClock()
         let started = clock.now
 
@@ -658,7 +690,7 @@ struct ProcessTests {
         let sandbox = Sandbox()
         let archive = try archive(in: sandbox)
         let helper = try helper(
-            #"for i in 1 2 3 4 5 6 7 8 9 10; do echo '{"alive":{}}'; /bin/sleep 0.2; done; echo '{"finished":{}}'"#,
+            #"for i in 1 2 3 4 5 6 7 8 9 10; do printf 'a\000'; /bin/sleep 0.2; done; printf 'f\000'"#,
             in: sandbox)
 
         let result = await ExtractionProcess.extract(

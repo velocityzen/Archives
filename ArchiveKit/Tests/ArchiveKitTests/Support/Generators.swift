@@ -154,7 +154,7 @@ struct Tree {
     static func readsBack(_ entry: DrawnEntry, in format: WriteFormat) -> Bool {
         switch format {
             case .zip: !entry.path.contains("\\")
-            case .pax, .gnutar, .ustar: !(entry.components.last ?? "").hasPrefix("._")
+            case .pax, .paxFull, .gnutar, .ustar: !(entry.components.last ?? "").hasPrefix("._")
             case .sevenZip, .raw: true
         }
     }

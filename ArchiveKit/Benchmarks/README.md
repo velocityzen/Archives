@@ -20,7 +20,7 @@ Each sample extracts one archive into a new, empty folder. Making that folder an
 | --- | --- |
 | `ShapeBenchmarks` | Each shape of tree from a tar, in this process: 100 and 1,000 small files, one 64 MiB file, 64 nested folders, files under paths past PATH_MAX, hard links, empty folders, and a quarantined archive |
 | `FormatBenchmarks` | The same tree in tar, tar.gz, tar.bz2, tar.xz, zip and 7z, and one 16 MiB file as .gz and .bz2 |
-| `ProcessBenchmarks` | Extracting in a helper process, as the app does, for one file, 1,000 files and one 64 MiB file |
+| `ProcessBenchmarks` | Extracting in a helper process, as the app does, for one file, 1,000 files, 1,000 quarantined files and one 64 MiB file |
 
 Entries marked `(baseline)` do the same job another way. The gap between a baseline and the benchmark next to it is what an optimization can win back.
 
@@ -74,7 +74,7 @@ Baselines are saved in `.benchmarkBaselines/`, which is not committed: they are 
 
 Malloc, object-allocation, ARC and system call counts are the same on every run of the same extraction, so they are the numbers to watch first. Times move with the machine's load and its disk, so close other work before comparing them.
 
-Times include the benchmark package's own overhead: its malloc and ARC hooks, and its threads. Extracting 1,000 files took about 40% longer here than the same libarchive loop in a plain C program. Compare a benchmark with the baseline next to it, which pays the same overhead, not with times measured some other way.
+Times include the benchmark package's own overhead: its malloc and ARC hooks, and its threads. Extracting 1,000 files took about 35% longer here than the same libarchive loop in a plain C program. Compare a benchmark with the baseline next to it, which pays the same overhead, not with times measured some other way.
 
 `baseline check` fails only when one of those five counts gets worse at the median. An allocation, retain or release count fails when it grows by more than 2%. System calls fail when they grow by more than 50, because the benchmark's own threads make some calls for as long as an extraction runs. Times and the other metrics are reported by `compare`, but never fail a check. The tolerances are `checkedTolerance` and `syscallAllowance` in [BenchmarkSupport.swift](Sources/BenchmarkSupport/BenchmarkSupport.swift).
 

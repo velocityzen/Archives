@@ -181,6 +181,16 @@ enum Disk {
         }
     }
 
+    /// The creation time, in whole seconds, of the item at `relative` under `root`, not of
+    /// what a symlink points to.
+    static func creationTime(of relative: String, under root: URL) -> Int? {
+        at(relative, under: root) { folder, name in
+            var status = stat()
+            return fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0
+                ? Int(status.st_birthtimespec.tv_sec) : nil
+        }
+    }
+
     /// The device and inode of the item at `relative` under `root`, not of what a symlink
     /// points to: two paths with the same are hard links to one item.
     static func identity(of relative: String, under root: URL) -> [UInt64]? {

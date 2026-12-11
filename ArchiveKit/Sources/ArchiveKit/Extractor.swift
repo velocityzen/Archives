@@ -87,6 +87,9 @@ struct Extraction {
     /// Called between entries and blocks of data: what a process extracting tells the app
     /// it's alive by.
     var onProgress: () -> Void = {}
+    /// Whether the process is this extraction's alone, as a helper's is, whose working
+    /// directory Finish may change.
+    var ownsProcess = false
 
     func run() -> Result<Void, ArchiveError> {
         Self.started.add(1, ordering: .relaxed)
@@ -99,7 +102,8 @@ struct Extraction {
                     let copied = copyEntries(into: root, recording: &extracted, folders: &folders)
                     // Finished either way: a failure leaves what was extracted before it.
                     let finished = Finish.apply(
-                        quarantine: Quarantine.read(source), folders: folders, to: extracted, under: root)
+                        quarantine: Quarantine.read(source), folders: folders, to: extracted, under: root,
+                        changingDirectory: ownsProcess)
                     return copied.flatMap { finished }
                 }
         }
@@ -136,6 +140,8 @@ struct Extraction {
         let umask = LibArchive.umask()
         return handles { handles in
             let (reader, writer) = handles
+            // Made at the first hard link, and kept for the rest.
+            var hardlinks: Hardlink?
 
             func extract(_ entry: OpaquePointer) -> Result<Void, ArchiveError> {
                 guard archive_entry_is_encrypted(entry) == 0 else {
@@ -152,10 +158,12 @@ struct Extraction {
                         // or sticky bits, and with the umask applied.
                         archive_entry_set_perm(entry, archive_entry_perm(entry) & 0o777 & ~umask)
                         extracted.insert(relative)
-                        folders[relative] = Folder(entry)
+                        folders[relative] = Folder.take(from: entry)
                         onEntry(relative)
                         if let target = placed.hardlink {
-                            return link(entry, from: reader, at: relative, to: target, under: root, umask: umask)
+                            let linking = hardlinks ?? Hardlink(root: root, umask: umask)
+                            hardlinks = linking
+                            return link(entry, from: reader, at: relative, to: target, with: linking)
                         }
                         return write(entry, from: reader, to: writer, path: relative)
                     }
@@ -259,11 +267,10 @@ struct Extraction {
         from reader: OpaquePointer,
         at path: String,
         to target: String,
-        under root: String,
-        umask: mode_t
+        with hardlinks: Hardlink
     ) -> Result<Void, ArchiveError> {
         let carriesData = archive_entry_size_is_set(entry) != 0 && archive_entry_size(entry) > 0
-        return Hardlink(root: root, umask: umask).make(path, to: target, opening: carriesData)
+        return hardlinks.make(path, to: target, opening: carriesData)
             .flatMap { file in
                 guard let file else {
                     return .success(())

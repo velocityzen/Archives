@@ -18,6 +18,8 @@ struct Entry: Hashable, Sendable, CustomStringConvertible {
     var modified: Int? = nil
     /// The entry's mode, or 644 for a file, 755 for an executable, a folder or a symlink.
     var permissions: Int? = nil
+    /// Seconds since 1970 it was made at, which `paxFull` keeps when it's before `modified`.
+    var created: Int? = nil
 
     var description: String {
         let time = (modified.map { " @\($0)" } ?? "") + (permissions.map { " " + String($0, radix: 8) } ?? "")
@@ -35,9 +37,11 @@ struct Entry: Hashable, Sendable, CustomStringConvertible {
     }
 }
 
-/// The formats and filters libarchive writes, for archives the tests make.
+/// The formats and filters libarchive writes, for archives the tests make. `pax` is the pax
+/// tar writes by default, which keeps only what ustar can't; `paxFull` keeps every time an
+/// entry has, its creation time too.
 enum WriteFormat: String, CaseIterable, Sendable {
-    case pax, gnutar, ustar, zip, sevenZip, raw
+    case pax, paxFull, gnutar, ustar, zip, sevenZip, raw
 }
 
 enum WriteFilter: String, CaseIterable, Sendable {
@@ -91,6 +95,7 @@ enum ArchiveWriter {
 
         switch format {
             case .pax: try check(archive_write_set_format_pax_restricted(archive), "pax")
+            case .paxFull: try check(archive_write_set_format_pax(archive), "full pax")
             case .gnutar: try check(archive_write_set_format_gnutar(archive), "gnutar")
             case .ustar: try check(archive_write_set_format_ustar(archive), "ustar")
             case .zip: try check(archive_write_set_format_zip(archive), "zip")
@@ -112,6 +117,9 @@ enum ArchiveWriter {
             archive_entry_set_pathname_utf8(entry, spec.path)
             if let modified = spec.modified {
                 archive_entry_set_mtime(entry, modified, 0)
+            }
+            if let created = spec.created {
+                archive_entry_set_birthtime(entry, created, 0)
             }
             switch spec.kind {
                 case .file(let bytes, let executable):

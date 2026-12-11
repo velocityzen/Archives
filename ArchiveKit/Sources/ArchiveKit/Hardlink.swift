@@ -13,21 +13,39 @@ import Darwin
 ///   target already: a link to itself is left as it is.
 /// - A link that carries data, as pax allows, writes it into the linked file, which then gets
 ///   the entry's mode and times, as libarchive gives them, but not its extended attributes.
-struct Hardlink {
+///
+/// One makes every link of an extraction. The destination is opened at the first and kept
+/// for the rest, as no entry replaces it; each link's folders are opened again, as an entry
+/// written since may have.
+final class Hardlink {
     /// The destination's real path.
     let root: String
     /// The umask, which a folder made for the link is made with, whatever the process's is
     /// while it's made.
     let umask: mode_t
+    /// The destination, once a link has opened it.
+    private var destination: Int32 = -1
+
+    init(root: String, umask: mode_t) {
+        self.root = root
+        self.umask = umask
+    }
+
+    deinit {
+        if destination >= 0 {
+            close(destination)
+        }
+    }
 
     /// Links `path` to `target`, both relative to the destination, and returns the linked file,
     /// opened to write, when `opening` and it's a file.
     func make(_ path: String, to target: String, opening: Bool) -> Result<Int32?, ArchiveError> {
-        let destination = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard destination >= 0 else {
-            return .failure(.unwritable(path: path, errno: errno))
+        if destination < 0 {
+            destination = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard destination >= 0 else {
+                return .failure(.unwritable(path: path, errno: errno))
+            }
         }
-        defer { close(destination) }
 
         let targetNames = Self.names(target)
         let linkNames = Self.names(path)
@@ -35,16 +53,40 @@ struct Hardlink {
             return .failure(.unsafePath(target))
         }
 
-        return enter(targetNames.dropLast(), from: destination, making: false, for: path)
-            .flatMap { targetFolder in
-                defer { close(targetFolder) }
-                return enter(linkNames.dropLast(), from: destination, making: true, for: path)
-                    .flatMap { linkFolder in
-                        defer { close(linkFolder) }
-                        return link(linkName, in: linkFolder, to: targetName, in: targetFolder, for: path)
-                            .flatMap { opening ? openFile(linkName, in: linkFolder, for: path) : .success(nil) }
-                    }
+        // Switched on rather than flatMapped: a closure would hold this object for each link.
+        let targetFolder: Folder
+        switch enter(targetNames.dropLast(), making: false, for: path) {
+            case .success(let folder): targetFolder = folder
+            case .failure(let failure): return .failure(failure)
+        }
+        defer { targetFolder.close() }
+
+        let linkFolder: Folder
+        switch enter(linkNames.dropLast(), making: true, for: path) {
+            case .success(let folder): linkFolder = folder
+            case .failure(let failure): return .failure(failure)
+        }
+        defer { linkFolder.close() }
+
+        if case .failure(let failure) = link(
+            linkName, in: linkFolder.descriptor, to: targetName, in: targetFolder.descriptor, for: path)
+        {
+            return .failure(failure)
+        }
+        return opening ? openFile(linkName, in: linkFolder.descriptor, for: path) : .success(nil)
+    }
+
+    /// A folder a link is made in or to: the destination, which stays open, or one opened for
+    /// the link.
+    private struct Folder {
+        let descriptor: Int32
+        let opened: Bool
+
+        func close() {
+            if opened {
+                Darwin.close(descriptor)
             }
+        }
     }
 
     /// Gives the linked file the mode and times `entry` has, once its data is written.
@@ -72,15 +114,13 @@ struct Hardlink {
         path.utf8.split(separator: UInt8(ascii: "/")).map { $0.map { CChar(bitPattern: $0) } + [0] }
     }
 
-    /// Opens the folder `names` lead to from `start`, never through a symlink, making those
+    /// The folder `names` lead to from the destination, never through a symlink, making those
     /// that are missing when `making`.
-    private func enter(_ names: ArraySlice<[CChar]>, from start: Int32, making: Bool, for path: String)
-        -> Result<Int32, ArchiveError>
+    private func enter(_ names: ArraySlice<[CChar]>, making: Bool, for path: String)
+        -> Result<Folder, ArchiveError>
     {
-        var folder = openat(start, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard folder >= 0 else {
-            return .failure(.unwritable(path: path, errno: errno))
-        }
+        var folder = destination
+        var opened = false
         for name in names {
             var next = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             var failure: ArchiveError?
@@ -95,13 +135,16 @@ struct Hardlink {
                     failure = .unwritable(path: path, errno: code)
                 }
             }
-            close(folder)
+            if opened {
+                close(folder)
+            }
             if let failure {
                 return .failure(failure)
             }
             folder = next
+            opened = true
         }
-        return .success(folder)
+        return .success(Folder(descriptor: folder, opened: opened))
     }
 
     /// Makes the folder `name` in `folder`, which opening failed with `code`, replacing anything

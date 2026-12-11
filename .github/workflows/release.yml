@@ -1,97 +1,139 @@
+# A tag vX.Y.Z pushed releases its commit as X.Y.Z, its notes the committed
+# release.md, which the release then removes from main: the app built and
+# signed with the Developer ID, notarized and stapled, in a DMG signed,
+# notarized and stapled too, signed for Sparkle and added to
+# docs/appcast.xml. Run by hand (Actions → Release macOS App → Run
+# workflow), it builds, signs and notarizes the DMG as an artifact to
+# download, and releases nothing.
+#
+# zizmor, the notes' check, signing, notarizing, the DMG and publishing are
+# velocityzen/actions' steps, pinned to a commit. The secrets they take:
+# DEVELOPER_ID_P12 (the Developer ID Application certificate and its key,
+# a .p12 in base64), DEVELOPER_ID_P12_PASSWORD, NOTARY_KEY (an App Store
+# Connect API key's .p8), NOTARY_KEY_ID and NOTARY_ISSUER; and
+# SPARKLE_PRIVATE_KEY, which signs the update for Sparkle.
 name: Release macOS App
 
 on:
   push:
-    tags:
-      - "v*"
-
+    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version number (e.g., 1.0.0)"
-        required: false
-        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
 
 env:
-  SCHEME: "Archives"
-  PROJECT: "Archives.xcodeproj"
-  PRODUCT_NAME: "Archives"
-  DMG_BACKGROUND_FILE_NAME: "Assets/background@2x.png"
+  SCHEME: Archives
+  PROJECT: Archives.xcodeproj
+  PRODUCT_NAME: Archives
+  TEAM_ID: AEYF632Y3N
 
 jobs:
-  build:
-    runs-on: macos-26
-
+  # A tag's version and notes; run by hand, it has neither.
+  notes:
+    name: Version and notes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Get version
+      - name: The version, from the tag
         id: version
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            echo "version=${{ inputs.version }}" >> $GITHUB_OUTPUT
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-          else
-            echo "version=$(date +%Y%m%d%H%M%S)" >> $GITHUB_OUTPUT
+          version=${TAG#v}
+          if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version"; then
+            echo "::error::$TAG isn't a version tag, such as v0.2.0"
+            exit 1
           fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: The notes, release.md
+        if: github.event_name == 'push'
+        uses: velocityzen/actions/release-notes@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+
+  # Nothing's built or signed from workflows with a finding.
+  zizmor:
+    name: zizmor
+    permissions:
+      contents: read
+    uses: velocityzen/actions/.github/workflows/zizmor.yml@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+
+  build:
+    name: Build, sign and notarize
+    needs: [notes, zizmor]
+    runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      sparkle: ${{ steps.sparkle.outputs.signature }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Select Xcode
         run: |
           sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
           xcodebuild -version
 
-      - name: Set version in Xcode project
-        run: |
-          sed -i '' 's/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = ${{ steps.version.outputs.version }};/g' "$PROJECT/project.pbxproj"
-          sed -i '' 's/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = ${{ steps.version.outputs.version }};/g' "$PROJECT/project.pbxproj"
-
-      - name: Import Code Signing Certificate
+      - name: Set the version
+        if: needs.notes.outputs.version != ''
         env:
-          CERTIFICATE_BASE64: ${{ secrets.CERTIFICATE_BASE64 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          VERSION: ${{ needs.notes.outputs.version }}
         run: |
-          # Create variables
-          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+          sed -i '' -e "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $VERSION;/g" \
+            -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $VERSION;/g" \
+            "$PROJECT/project.pbxproj"
 
-          # Decode certificate from base64
-          echo -n "$CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
+      # Whether each secret is set, never its value: one missing is named
+      # before anything's built.
+      - name: The signing secrets
+        uses: velocityzen/actions/signing-secrets@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        with:
+          developer-id-p12: ${{ secrets.DEVELOPER_ID_P12 != '' }}
+          developer-id-p12-password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD != '' }}
+          notary-key: ${{ secrets.NOTARY_KEY != '' }}
+          notary-key-id: ${{ secrets.NOTARY_KEY_ID != '' }}
+          notary-issuer: ${{ secrets.NOTARY_ISSUER != '' }}
+          required: "true"
 
-          # Create temporary keychain
-          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+      # In a keychain of its own, which xcodebuild finds and the job deletes.
+      - name: The certificate
+        id: keychain
+        uses: velocityzen/actions/macos-keychain@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        with:
+          p12: ${{ secrets.DEVELOPER_ID_P12 }}
+          password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
 
-          # Import certificate to keychain
-          security import $CERTIFICATE_PATH -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security list-keychain -d user -s $KEYCHAIN_PATH
-
-      - name: Build and Archive
-        env:
-          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+      # Signed with the Developer ID as it's built, Sparkle's helpers too.
+      - name: Archive
         run: |
           xcodebuild archive \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -configuration Release \
             -destination "generic/platform=macOS" \
-            -archivePath $RUNNER_TEMP/archive.xcarchive \
-            DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
+            -archivePath "$RUNNER_TEMP/archive.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Developer ID Application" \
             PROVISIONING_PROFILE_SPECIFIER="" \
             CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
             OTHER_CODE_SIGN_FLAGS="--timestamp"
 
-      - name: Create ExportOptions.plist
-        env:
-          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+      - name: Export
         run: |
-          cat > $RUNNER_TEMP/ExportOptions.plist << EOF
+          cat >"$RUNNER_TEMP/ExportOptions.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -99,134 +141,149 @@ jobs:
               <key>method</key>
               <string>developer-id</string>
               <key>teamID</key>
-              <string>${DEVELOPMENT_TEAM}</string>
+              <string>$TEAM_ID</string>
               <key>signingStyle</key>
               <string>manual</string>
               <key>signingCertificate</key>
               <string>Developer ID Application</string>
           </dict>
           </plist>
-          EOF
-
-      - name: Export App
-        run: |
+          PLIST
           xcodebuild -exportArchive \
-            -archivePath $RUNNER_TEMP/archive.xcarchive \
-            -exportPath $RUNNER_TEMP/export \
-            -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist
+            -archivePath "$RUNNER_TEMP/archive.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
 
-      - name: Notarize App
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.DEVELOPMENT_TEAM }}
-        run: |
-          # Create ZIP for notarization
-          cd $RUNNER_TEMP/export
-          ditto -c -k --keepParent "$PRODUCT_NAME.app" "$PRODUCT_NAME-notorized.zip"
-
-          # Submit for notarization
-          xcrun notarytool submit "$PRODUCT_NAME-notorized.zip" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_ID_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" \
-            --wait
-
-          # Staple the notarization ticket
-          xcrun stapler staple "$PRODUCT_NAME.app"
-
-      - name: "DMG: Install tool"
-        run: |
-          curl -L -o dmgs.tar.gz https://github.com/velocityzen/dmgs/releases/latest/download/dmgs.tar.gz
-          tar -xzf dmgs.tar.gz
-          chmod +x dmgs
-          sudo mv dmgs /usr/local/bin/
-
-      - name: "DMG: create .dmg"
-        env:
-          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
-        run: dmgs create "$RUNNER_TEMP/export/$PRODUCT_NAME.app" "$DMG_BACKGROUND_FILE_NAME" --sign "$DEVELOPMENT_TEAM"
-
-      - name: "DMG: Upload DMG Artifact"
-        uses: actions/upload-artifact@v4
+      # NOTARY_KEY is the .p8's text, or the .p8 in base64.
+      - name: Notarize and staple the app
+        uses: velocityzen/actions/notarize@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
         with:
-          name: ${{ env.PRODUCT_NAME }}-${{ steps.version.outputs.version }}
-          path: ${{ env.PRODUCT_NAME }}.dmg
+          path: ${{ runner.temp }}/export/Archives.app
+          key: ${{ secrets.NOTARY_KEY }}
+          key-id: ${{ secrets.NOTARY_KEY_ID }}
+          issuer: ${{ secrets.NOTARY_ISSUER }}
 
-      - name: "Sparkle: Install CLI tools"
-        run: |
-          # Download Sparkle release with CLI tools
-          mkdir sparkle
-          cd sparkle
-          curl -L -o sparkle.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/2.8.1/Sparkle-2.8.1.tar.xz
-          tar -xf sparkle.tar.xz
-          # Make tools accessible
-          chmod +x bin/generate_appcast
-          sudo mv bin/generate_appcast /usr/local/bin/
-          chmod +x bin/sign_update
-          sudo mv bin/sign_update /usr/local/bin/
-          cd ..
-          rm -rf sparkle
+      - name: The DMG
+        id: dmg
+        uses: velocityzen/actions/dmg@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        with:
+          app: ${{ runner.temp }}/export/Archives.app
+          background: Assets/background@2x.png
 
-      - name: "Sparkle: Sign update package"
+      # With the Developer ID alone: the hardened runtime is an app's.
+      - name: Sign the DMG
+        uses: velocityzen/actions/codesign@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        with:
+          paths: ${{ steps.dmg.outputs.path }}
+          identity: ${{ steps.keychain.outputs.identity }}
+          keychain: ${{ steps.keychain.outputs.keychain }}
+          options: ""
+
+      - name: Notarize and staple the DMG
+        uses: velocityzen/actions/notarize@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        with:
+          path: ${{ steps.dmg.outputs.path }}
+          key: ${{ secrets.NOTARY_KEY }}
+          key-id: ${{ secrets.NOTARY_KEY_ID }}
+          issuer: ${{ secrets.NOTARY_ISSUER }}
+
+      - name: Remove the signing keychain
+        if: always()
+        env:
+          KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
+        run: if [ -n "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN"; fi
+
+      # The DMG as it ships, stapled, signed for Sparkle with sign_update
+      # from Sparkle's release, its archive checked.
+      - name: The Sparkle signature
+        id: sparkle
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          SPARKLE_VERSION: 2.8.1
+          SPARKLE_SHA256: 5cddb7695674ef7704268f38eccaee80e3accbf19e61c1689efff5b6116d85be
+          DMG: ${{ steps.dmg.outputs.path }}
         run: |
-          # Sign the update with Sparkle's private key
-          SIGNATURE=$(echo "$SPARKLE_PRIVATE_KEY" | sign_update --ed-key-file - "$PRODUCT_NAME.dmg")
-          echo "SPARKLE_SIGNATURE=$SIGNATURE" >> $GITHUB_ENV
-          FILE_SIZE=$(stat -f%z "$PRODUCT_NAME.dmg")
-          echo "FILE_SIZE=$FILE_SIZE" >> $GITHUB_ENV
+          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
+            echo "::error::SPARKLE_PRIVATE_KEY isn't set: Sparkle takes no update it can't check."
+            exit 1
+          fi
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/sparkle.tar.xz" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+          echo "$SPARKLE_SHA256  $RUNNER_TEMP/sparkle.tar.xz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/sparkle"
+          tar -xf "$RUNNER_TEMP/sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle"
+          signature=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$RUNNER_TEMP/sparkle/bin/sign_update" --ed-key-file - "$DMG")
+          echo "signature=$signature" >>"$GITHUB_OUTPUT"
 
-      - name: Create GitHub Release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dmg
+          path: ${{ steps.dmg.outputs.path }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [notes, build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      # To tag the commit, make the release, remove release.md and commit
+      # the appcast.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dmg
+          path: ${{ runner.temp }}/dmg
+
+      # Tagged X.Y.Z on the commit built, as Archives' releases are.
+      - name: The release
+        uses: velocityzen/actions/github-release@b20afd382ff553ba3b801cf7b391f6f3a62ba34c # v1.1.0
+        with:
+          tag: ${{ needs.notes.outputs.version }}
+          target: ${{ github.sha }}
+          files: ${{ runner.temp }}/dmg/Archives.dmg
+          remove-notes: "true"
+
+      # On main as it is now, release.md removed: Sparkle reads the appcast
+      # from GitHub Pages.
+      - name: The appcast and the version, on main
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.notes.outputs.version }}
+          SIGNATURE: ${{ needs.build.outputs.sparkle }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          gh release create "${{ steps.version.outputs.version }}" \
-            "${{ env.PRODUCT_NAME }}.dmg" \
-            --title "${{ steps.version.outputs.version }}" \
-            --notes "Version ${{ steps.version.outputs.version }}"
-
-      - name: "Sparkle: Update appcast.xml"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          # if PRODUCT_NAME has spaces, replace them with dots
-          DOWNLOAD_DMG_NAME="${PRODUCT_NAME// /.}.dmg"
-          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/$VERSION/$DOWNLOAD_DMG_NAME"
-          PUB_DATE=$(date -R)
-
-          # Create the new item XML in a temp file
-          cat > item.xml << EOF
+          gh auth setup-git
+          git fetch --no-tags origin main
+          git checkout -B main FETCH_HEAD
+          sed -i -e "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $VERSION;/g" \
+            -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $VERSION;/g" \
+            "$PROJECT/project.pbxproj"
+          # A name with spaces is downloaded with dots in their place.
+          download_url="https://github.com/$REPOSITORY/releases/download/$VERSION/${PRODUCT_NAME// /.}.dmg"
+          pub_date=$(date -R)
+          cat >"$RUNNER_TEMP/item.xml" <<ITEM
 
             <item>
                 <title>Version $VERSION</title>
                 <sparkle:version>$VERSION</sparkle:version>
-                <pubDate>$PUB_DATE</pubDate>
+                <pubDate>$pub_date</pubDate>
                 <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
                 <enclosure
-                    url="$DOWNLOAD_URL"
-                    ${{ env.SPARKLE_SIGNATURE }}
+                    url="$download_url"
+                    $SIGNATURE
                     type="application/octet-stream" />
             </item>
-          EOF
-
-          # Insert the new item after <!-- new first --> marker (newest items first)
-          sed -i '' '/<!-- new first -->/r item.xml' docs/appcast.xml
-
-      - name: "Sparkle: Commit and push appcast.xml & new version changes"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
+          ITEM
+          # Newest first, after the marker.
+          sed -i "/<!-- new first -->/r $RUNNER_TEMP/item.xml" docs/appcast.xml
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/appcast.xml
-          git add "$PROJECT/project.pbxproj"
-          git commit -m "Update appcast.xml for version ${{ steps.version.outputs.version }}"
-          git push origin HEAD:main
-
-      - name: Cleanup Keychain
-        if: always()
-        run: |
-          security delete-keychain $RUNNER_TEMP/app-signing.keychain-db || true
+          git add docs/appcast.xml "$PROJECT/project.pbxproj"
+          git commit -m "Update appcast.xml for version $VERSION"
+          git push origin main

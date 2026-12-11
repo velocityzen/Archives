@@ -48,11 +48,12 @@ struct CLIExtractor {
                     output: .discarded,
                     error: .string(limit: 4096)
                 )
+                .toResult()
             }
             .mapError {
                 ExtractionError.processError(exitCode: 1, message: $0.localizedDescription)
             }
-            .flatMap { $0.toResult() }
+            .flatMap { $0 }
     }
 
     @concurrent
@@ -73,13 +74,14 @@ struct CLIExtractor {
                             output: .fileDescriptor(outputFile, closeAfterSpawningProcess: true),
                             error: .string(limit: 4096)
                         )
+                        .toResult()
                     }
                     .mapError { error in
                         try? outputFile.close()
                         return ExtractionError.fileSystemError(error)
                     }
+                    .flatMap { $0 }
             }
-            .flatMap { $0.toResult() }
             .tapError { _ in
                 removeFile(at: outputFileURL)
             }
@@ -129,7 +131,9 @@ extension TerminationStatus {
     }
 }
 
-extension CollectedResult where Error.OutputType == String? {
+// ExecutionResult is ~Copyable, so it's turned into a Result where run
+// returns it, rather than carried in one.
+extension ExecutionResult where ClosureResult == Void, Error.OutputType == String {
     nonisolated func toResult() -> Result<Void, ExtractionError> {
         guard terminationStatus.isSuccess else {
             return .failure(

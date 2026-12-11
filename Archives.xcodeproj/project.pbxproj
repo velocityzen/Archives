@@ -622,7 +622,7 @@
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.8.1;
+				minimumVersion = 2.10.1;
 			};
 		};
 		270FDA8D2EF70300002E835A /* XCRemoteSwiftPackageReference "swift-subprocess" */ = {
@@ -630,7 +630,7 @@
 			repositoryURL = "https://github.com/swiftlang/swift-subprocess.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.0.1;
+				minimumVersion = 1.0.3;
 			};
 		};
 		270FDA8F2EF70400002E835A /* XCRemoteSwiftPackageReference "fp-swift" */ = {

@@ -332,7 +332,7 @@ struct Extraction {
             if status == ARCHIVE_EOF {
                 break
             }
-            guard status >= ARCHIVE_WARN else {
+            guard LibArchive.readData(status) else {
                 return .failure(LibArchive.readFailure(reader))
             }
             var written = 0
@@ -395,7 +395,7 @@ struct Extraction {
             if status == ARCHIVE_EOF {
                 break
             }
-            guard status >= ARCHIVE_WARN else {
+            guard LibArchive.readData(status) else {
                 return .failure(LibArchive.readFailure(reader))
             }
             guard archive_write_data_block(writer, buffer, size, offset) >= ARCHIVE_WARN else {

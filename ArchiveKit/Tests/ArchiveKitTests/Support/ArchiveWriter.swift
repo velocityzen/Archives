@@ -72,10 +72,13 @@ struct WriteError: Error, CustomStringConvertible {
 
 /// Writes archives with libarchive, in the UTF-8 locale the extractor reads them in.
 enum ArchiveWriter {
+    /// Writes `entries` to `url`. `options` are libarchive's writer options, such as
+    /// "zip:compression=store".
     static func write(
         _ entries: [Entry],
         format: WriteFormat,
         filter: WriteFilter = .none,
+        options: String? = nil,
         to url: URL
     ) throws(WriteError) {
         let locale = newlocale(LC_CTYPE_MASK, "UTF-8", nil)
@@ -109,6 +112,9 @@ enum ArchiveWriter {
             case .gzip: try check(archive_write_add_filter_gzip(archive), "gzip")
             case .bzip2: try check(archive_write_add_filter_bzip2(archive), "bzip2")
             case .xz: try check(archive_write_add_filter_xz(archive), "xz")
+        }
+        if let options {
+            try check(archive_write_set_options(archive, options), "options \(options)")
         }
         try check(archive_write_open_filename(archive, url.path), "open")
 

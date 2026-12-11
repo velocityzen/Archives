@@ -112,6 +112,30 @@ struct FormatTests {
         #expect(Disk.items(under: sandbox.destination).isEmpty)
     }
 
+    /// A zip or a 7z whose data fails its CRC fails as unreadable, with libarchive's message, as
+    /// tar fails it, though 7-Zip's reader only warns of it. Each is stored, so its file's data
+    /// is in it as it is, and only the CRC can catch a byte changed in it.
+    @Test(arguments: [(WriteFormat.zip, "zip:compression=store"), (.sevenZip, "7zip:compression=store")])
+    func refusesDataThatFailsItsCRC(_ format: WriteFormat, _ stored: String) async throws {
+        let sandbox = Sandbox()
+        let contents = Array(String(repeating: "The quick brown fox jumps over the lazy dog.\n", count: 200).utf8)
+        let archive = sandbox.file("corrupt")
+        try ArchiveWriter.write(
+            [Entry(path: "file.txt", kind: .file(contents))], format: format, options: stored, to: archive)
+        var bytes = try #require(FileManager.default.contents(atPath: archive.path).map(Array.init))
+        let dog = try #require(bytes.firstRange(of: Array("lazy dog".utf8)))
+        bytes[dog.lowerBound + 5] = UInt8(ascii: "c")
+        try Data(bytes).write(to: archive)
+
+        let result = await TestExtractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination)
+
+        guard case .unreadable(let message) = result.failure else {
+            Issue.record("Expected .unreadable, got \(result)")
+            return
+        }
+        #expect(message.contains("CRC"), "\(message)")
+    }
+
     /// A Finder zip's __MACOSX folder isn't extracted: what's in it goes back on the files as
     /// extended attributes, as ditto puts it back.
     @Test

@@ -124,6 +124,13 @@ enum LibArchive {
             .map { String(cString: $0) }
     }
 
+    /// Whether a block of an entry's data, read with `status`, was read whole. A warning there
+    /// is the data failing its check, such as 7-Zip's CRC, which tar fails too, where a warning
+    /// reading or writing a header, such as a time that can't be restored, is let through.
+    static func readData(_ status: Int32) -> Bool {
+        status == ARCHIVE_OK
+    }
+
     static func readFailure(_ reader: OpaquePointer) -> ArchiveError {
         archive_read_has_encrypted_entries(reader) > 0
             ? .encrypted

@@ -1,5 +1,6 @@
 import ArchiveKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import Archives
@@ -186,5 +187,38 @@ final class ExtractionTests {
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes").path))
         #expect(!ArchiveRegistry.isSupported(url: file))
         #expect(ArchiveRegistry.isSupported(url: folder.appendingPathComponent("A.TAR.GZ")))
+    }
+}
+
+/// Each setting has one default, in Preferences, which the app and Settings both read until
+/// the setting is first changed.
+@Suite
+@MainActor
+struct PreferenceTests {
+    /// A setting reads its default with nothing stored, and what's stored after it's changed.
+    /// The store is the test's own: the tests run in the app, whose settings are the user's.
+    @Test(arguments: [Preferences.deleteAfterExtraction, Preferences.quitAfterExtraction])
+    func readsItsDefaultUntilChanged(_ preference: Preference<Bool>) throws {
+        let suite = "ArchivesTests-\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer {
+            // Emptied, the suite still leaves its file.
+            store.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(
+                at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
+        }
+
+        let setting = AppStorage(preference, store: store)
+        #expect(setting.wrappedValue == preference.defaultValue, "\(preference.key)")
+
+        store.set(!preference.defaultValue, forKey: preference.key)
+        #expect(setting.wrappedValue == !preference.defaultValue, "\(preference.key)")
+    }
+
+    /// A new install quits once its extractions succeed, and keeps the archives.
+    @Test
+    func quitsAndKeepsArchivesByDefault() {
+        #expect(Preferences.quitAfterExtraction.defaultValue)
+        #expect(!Preferences.deleteAfterExtraction.defaultValue)
     }
 }

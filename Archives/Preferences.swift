@@ -1,0 +1,22 @@
+import SwiftUI
+
+/// A setting the app keeps in UserDefaults: its key, and the value it has until it's first
+/// changed.
+nonisolated struct Preference<Value: Sendable>: Sendable {
+    let key: String
+    let defaultValue: Value
+}
+
+/// The app's settings, each with its one key and default. The app and Settings both read them
+/// with @AppStorage, whose default is used until the setting is first changed, so both take it
+/// from here: two defaults would let Settings show one value while the app acts on the other.
+nonisolated enum Preferences {
+    static let deleteAfterExtraction = Preference(key: "deleteAfterExtraction", defaultValue: false)
+    static let quitAfterExtraction = Preference(key: "quitAfterExtraction", defaultValue: true)
+}
+
+extension AppStorage where Value == Bool {
+    init(_ preference: Preference<Bool>, store: UserDefaults? = nil) {
+        self.init(wrappedValue: preference.defaultValue, preference.key, store: store)
+    }
+}

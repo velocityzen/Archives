@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @AppStorage("deleteAfterExtraction") private var deleteAfterExtraction = false
-    @AppStorage("quitAfterExtraction") private var quitAfterExtraction = false
+    @AppStorage(Preferences.deleteAfterExtraction) private var deleteAfterExtraction: Bool
+    @AppStorage(Preferences.quitAfterExtraction) private var quitAfterExtraction: Bool
 
     var body: some View {
         Form {

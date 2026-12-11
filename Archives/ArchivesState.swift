@@ -19,8 +19,8 @@ struct ArchiveItem: Identifiable, Equatable {
 @MainActor
 class ArchivesState {
     var items: [ArchiveItem] = []
-    @ObservationIgnored @AppStorage("deleteAfterExtraction") var deleteAfterExtraction = false
-    @ObservationIgnored @AppStorage("quitAfterExtraction") var quitAfterExtraction = true
+    @ObservationIgnored @AppStorage(Preferences.deleteAfterExtraction) var deleteAfterExtraction: Bool
+    @ObservationIgnored @AppStorage(Preferences.quitAfterExtraction) var quitAfterExtraction: Bool
     private var isProcessing = false
 
     var currentItem: ArchiveItem? {

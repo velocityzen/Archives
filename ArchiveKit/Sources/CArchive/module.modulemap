@@ -1,0 +1,10 @@
+// libarchive as macOS ships it, in /usr/lib: Apple ships the library but not
+// its headers, so these are libarchive 3.7.4's own (BSD-2-Clause, COPYING).
+// 3.7.4 is what macOS 27 has. libarchive keeps its ABI within libarchive.2,
+// so a newer system library reads everything these headers declare.
+module CArchive [system] {
+    header "archive.h"
+    header "archive_entry.h"
+    link "archive"
+    export *
+}

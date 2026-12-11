@@ -1,0 +1,238 @@
+import ArchiveKit
+import Foundation
+import Testing
+
+/// Each format Archives extracts, made by the tool macOS has for it, extracts to what it was made
+/// from. RAR has no such tool; FixtureTests covers it with libarchive's own archives.
+@Suite
+struct FormatTests {
+    enum Maker: String, CaseIterable, Sendable {
+        case zip, sevenZip, tar, tarGz, tarBz2, tarXz
+
+        var format: ArchiveFormat {
+            switch self {
+                case .zip: .zip
+                case .sevenZip: .sevenZip
+                case .tar: .tar
+                case .tarGz: .tarGz
+                case .tarBz2: .tarBz2
+                case .tarXz: .tarXz
+            }
+        }
+
+        /// Archives the contents of `folder`, without macOS metadata, which would come back as
+        /// extended attributes the comparison doesn't see.
+        func make(_ archive: URL, of folder: URL) throws {
+            let noMetadata = ["COPYFILE_DISABLE": "1"]
+            switch self {
+                case .zip:
+                    try ArchiveKitTests.make("/usr/bin/ditto", ["-ck", "--norsrc", folder.path, archive.path])
+                case .sevenZip:
+                    try ArchiveKitTests.make(
+                        "/usr/bin/tar", ["--format", "7zip", "-cf", archive.path, "-C", folder.path, "."],
+                        environment: noMetadata)
+                case .tar, .tarGz, .tarBz2, .tarXz:
+                    let flags = ["tar": "-cf", "tarGz": "-czf", "tarBz2": "-cjf", "tarXz": "-cJf"][rawValue]!
+                    try ArchiveKitTests.make(
+                        "/usr/bin/tar", [flags, archive.path, "-C", folder.path, "."],
+                        environment: noMetadata)
+            }
+        }
+    }
+
+    /// A tree of what archives hold: nested folders, an empty folder, an empty file, an
+    /// executable, a symlink, a file larger than libarchive's blocks, and names that aren't ASCII.
+    static func makeTree(at root: URL) throws {
+        let files: [(String, [UInt8])] = [
+            ("readme.txt", Array("read me\n".utf8)),
+            ("empty", []),
+            ("Café 日本 🙂.txt", Array("non-ASCII\n".utf8)),
+            ("nested/deeper/data.bin", (0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) }),
+            ("nested/run.sh", Array("#!/bin/sh\necho hi\n".utf8)),
+        ]
+        for (path, bytes) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: url.path, contents: Data(bytes))
+        }
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("nested/run.sh").path)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("empty folder"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("nested/link").path, withDestinationPath: "../readme.txt")
+    }
+
+    /// An archive of each format extracts to the same items, contents, executable bits and
+    /// symlinks as the folder it was made of.
+    @Test(arguments: Maker.allCases)
+    func extractsWhatItWasMadeOf(_ maker: Maker) async throws {
+        let sandbox = Sandbox()
+        let source = sandbox.file("source")
+        try Self.makeTree(at: source)
+        let archive = sandbox.file("archive.\(maker.format.fileExtensions[0])")
+        try maker.make(archive, of: source)
+
+        let result = await Extractor.extract(archive, as: maker.format, into: sandbox.destination)
+
+        try result.get()
+        #expect(Disk.items(under: sandbox.destination) == Disk.items(under: source))
+    }
+
+    /// A .gz and a .bz2 made by gzip and bzip2 extract as their name without the extension, with
+    /// the contents they were made of.
+    @Test(arguments: [("gzip", ArchiveFormat.gzip), ("bzip2", ArchiveFormat.bzip2)])
+    func extractsACompressedFile(_ tool: String, _ format: ArchiveFormat) async throws {
+        let sandbox = Sandbox()
+        let contents = (0..<200_000).map { UInt8(truncatingIfNeeded: $0 &* 7) }
+        let file = sandbox.file("Café notes.txt")
+        FileManager.default.createFile(atPath: file.path, contents: Data(contents))
+        try make("/usr/bin/\(tool)", ["-k", file.path])
+        let archive = sandbox.file("Café notes.txt.\(format.fileExtensions[0])")
+
+        try await Extractor.extract(archive, as: format, into: sandbox.destination).get()
+
+        #expect(
+            Disk.items(under: sandbox.destination)
+                == [Item(path: "Café notes.txt", kind: .file(contents: contents, executable: false))]
+        )
+    }
+
+    /// A file named as compressed that isn't fails, and leaves nothing.
+    @Test(arguments: [ArchiveFormat.gzip, .bzip2])
+    func refusesAFileThatIsNotCompressed(_ format: ArchiveFormat) async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("plain.txt.\(format.fileExtensions[0])")
+        FileManager.default.createFile(atPath: archive.path, contents: Data("plain text".utf8))
+
+        let result = await Extractor.extract(archive, as: format, into: sandbox.destination)
+
+        #expect(result.failure == .notCompressed)
+        #expect(Disk.items(under: sandbox.destination).isEmpty)
+    }
+
+    /// A Finder zip's __MACOSX folder isn't extracted: what's in it goes back on the files as
+    /// extended attributes, as ditto puts it back.
+    @Test
+    func restoresMacMetadataFromFinderZips() async throws {
+        let sandbox = Sandbox()
+        let source = sandbox.file("source")
+        let file = source.appendingPathComponent("pkg/tagged.txt")
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: file.path, contents: Data("tagged".utf8))
+        try make("/usr/bin/xattr", ["-w", "com.example.tag", "kept", file.path])
+        let archive = sandbox.file("finder.zip")
+        try make("/usr/bin/ditto", ["-ck", "--sequesterRsrc", "--keepParent",
+            source.appendingPathComponent("pkg").path, archive.path])
+
+        try await Extractor.extract(archive, as: .zip, into: sandbox.destination).get()
+
+        let extracted = sandbox.destination.appendingPathComponent("pkg/tagged.txt")
+        #expect(
+            Disk.items(under: sandbox.destination).map(\.path).sorted() == ["pkg", "pkg/tagged.txt"]
+        )
+        #expect(try shell("/usr/bin/xattr", ["-p", "com.example.tag", extracted.path]) == 0)
+    }
+
+    /// Names that aren't ASCII extract as they're named, though the test process, like an app,
+    /// runs in the C locale, where libarchive converts only ASCII.
+    @Test(arguments: [WriteFormat.pax, .ustar, .zip, .sevenZip])
+    func extractsNamesThatAreNotASCII(_ format: WriteFormat) async throws {
+        try #require(String(cString: setlocale(LC_CTYPE, nil)) == "C")
+        let sandbox = Sandbox()
+        let names = ["Café", "日本語", "🙂 emoji", "e\u{301}cole", "Ωmega"]
+        let archive = sandbox.file("names")
+        try ArchiveWriter.write(
+            names.map { Entry(path: "\($0)/\($0).txt", kind: .file(Array($0.utf8))) },
+            format: format, to: archive)
+
+        try await Extractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination)
+            .get()
+
+        let expected = Set(names.flatMap { name in
+            [Item(path: name, kind: .directory),
+             Item(path: "\(name)/\(name).txt", kind: .file(contents: Array(name.utf8), executable: false))]
+        })
+        #expect(Disk.items(under: sandbox.destination) == expected)
+    }
+}
+
+/// libarchive reads a zip entry's name that has backslashes and no slash as Windows writes
+/// paths, each backslash a separator. A `..` that makes is refused like any other.
+@Suite
+struct ZipBackslashTests {
+    @Test
+    func readsBackslashesAsSeparatorsInANameWithoutSlashes() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("windows.zip")
+        let x = Array("x".utf8)
+        try ArchiveWriter.write(
+            [
+                Entry(path: "folder\\file.txt", kind: .file(x)),
+                Entry(path: "kept/back\\slash", kind: .file(x)),
+            ],
+            format: .zip, to: archive)
+
+        try await Extractor.extract(archive, as: .zip, into: sandbox.destination).get()
+
+        #expect(
+            Disk.items(under: sandbox.destination) == [
+                Item(path: "folder", kind: .directory),
+                Item(path: "folder/file.txt", kind: .file(contents: x, executable: false)),
+                Item(path: "kept", kind: .directory),
+                Item(path: "kept/back\\slash", kind: .file(contents: x, executable: false)),
+            ])
+    }
+
+    @Test
+    func refusesDotDotMadeOfBackslashes() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("windows.zip")
+        try ArchiveWriter.write(
+            [Entry(path: "..\\..\\escaped", kind: .file(Array("x".utf8)))], format: .zip, to: archive)
+        let before = sandbox.outside()
+
+        let result = await Extractor.extract(archive, as: .zip, into: sandbox.destination)
+
+        #expect(result.failure == .unsafePath("../../escaped"))
+        #expect(sandbox.outside() == before)
+    }
+}
+
+/// On a Mac, libarchive reads a tar entry named "._" and more as the AppleDouble metadata of
+/// the entry after it, as macOS's tar reads it: the entry isn't extracted as a file of its own.
+@Suite
+struct TarAppleDoubleTests {
+    @Test
+    func givesTheMetadataToTheNextEntry() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("mac.tar")
+        try ArchiveWriter.write(
+            [
+                Entry(path: "._notes", kind: .file([0])),
+                Entry(path: "notes", kind: .file(Array("notes".utf8))),
+            ],
+            format: .pax, to: archive)
+
+        try await Extractor.extract(archive, as: .tar, into: sandbox.destination).get()
+
+        #expect(
+            Disk.items(under: sandbox.destination) == [
+                Item(path: "notes", kind: .file(contents: Array("notes".utf8), executable: false))
+            ])
+    }
+
+    /// With no entry after it, the archive reads as truncated, and fails as macOS's tar fails.
+    @Test
+    func failsWithNoEntryAfterIt() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("mac.tar")
+        try ArchiveWriter.write([Entry(path: "._notes", kind: .file([0]))], format: .pax, to: archive)
+
+        let result = await Extractor.extract(archive, as: .tar, into: sandbox.destination)
+
+        #expect(result.failure == .unreadable("Truncated tar archive"))
+    }
+}

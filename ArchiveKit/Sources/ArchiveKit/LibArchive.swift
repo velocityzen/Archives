@@ -1,0 +1,146 @@
+import CArchive
+import Darwin
+import FP
+import FPBracket
+import Synchronization
+
+/// libarchive's handles as Brackets, and its errors as ArchiveError.
+enum LibArchive {
+    /// 3.4.0 first read RAR 5.
+    static let minimumVersion: Int32 = 3_004_000
+
+    static var version: String {
+        String(cString: archive_version_string())
+    }
+
+    static func checkVersion() -> Result<Void, ArchiveError> {
+        archive_version_number() >= minimumVersion
+            ? .success(())
+            : .failure(.unsupportedLibrary(version: version))
+    }
+
+    /// A reader of the file at `path`, freed once used. An archive reads with every format but
+    /// raw; a compressed file with raw alone, so a .gz holding a zip is extracted as the zip,
+    /// as gunzip would, and must be compressed.
+    static func reader(_ path: String, layout: ArchiveFormat.Layout) -> Bracket<
+        OpaquePointer, ArchiveError
+    > {
+        Bracket(
+            acquire: { openReader(path, layout: layout) },
+            dispose: { reader in
+                archive_read_free(reader)
+                return .success(())
+            }
+        )
+    }
+
+    /// macOS reads the umask only by setting it, and setting it back. libarchive reads it so
+    /// when it makes a writer and when it writes an entry's header: two at once can leave it
+    /// at 0, and everything the process makes after that writable by anyone. Writers are made,
+    /// headers written and the umask read one at a time.
+    private static let umaskLock = Mutex(())
+
+    /// The process's umask.
+    static func umask() -> mode_t {
+        umaskLock.withLock { _ in
+            let mask = Darwin.umask(0)
+            Darwin.umask(mask)
+            return mask
+        }
+    }
+
+    /// Writes `entry`'s header with `writer`, which makes the item for it.
+    static func writeHeader(_ writer: OpaquePointer, _ entry: OpaquePointer) -> Int32 {
+        umaskLock.withLock { _ in archive_write_header(writer, entry) }
+    }
+
+    /// A writer to disk, freed once used. Times and modes are restored, a folder's too when
+    /// it was made for an entry inside it before its own: what an entry's mode should be, as
+    /// tar restores it for anyone but root, is Extraction's to set. macOS metadata, such as a
+    /// zip's __MACOSX, is restored as ditto restores it. No entry is written through a
+    /// symlink, or to a path with `..`.
+    ///
+    /// The writer is closed by `close`, whose failure is the extraction's. Freeing it after a
+    /// failure can't hide the failure that ended the extraction.
+    static func diskWriter() -> Bracket<OpaquePointer, ArchiveError> {
+        Bracket(
+            acquire: {
+                guard let writer = umaskLock.withLock({ _ in archive_write_disk_new() }) else {
+                    return .failure(.unwritable(path: "", message: "libarchive is out of memory."))
+                }
+                archive_write_disk_set_options(
+                    writer,
+                    ARCHIVE_EXTRACT_TIME
+                        | ARCHIVE_EXTRACT_PERM
+                        | ARCHIVE_EXTRACT_MAC_METADATA
+                        | ARCHIVE_EXTRACT_SECURE_SYMLINKS
+                        | ARCHIVE_EXTRACT_SECURE_NODOTDOT
+                )
+                return .success(writer)
+            },
+            dispose: { writer in
+                archive_write_free(writer)
+                return .success(())
+            }
+        )
+    }
+
+    private static func openReader(_ path: String, layout: ArchiveFormat.Layout) -> Result<
+        OpaquePointer, ArchiveError
+    > {
+        guard let reader = archive_read_new() else {
+            return .failure(.unreadable("libarchive is out of memory."))
+        }
+        archive_read_support_filter_all(reader)
+        switch layout {
+            case .archive:
+                archive_read_support_format_all(reader)
+            case .compressedFile:
+                // Raw doesn't bid on a stream of nothing, which empty reads as no entry.
+                archive_read_support_format_raw(reader)
+                archive_read_support_format_empty(reader)
+        }
+
+        guard archive_read_open_filename(reader, path, 64 * 1024) == ARCHIVE_OK else {
+            let failure = readFailure(reader)
+            archive_read_free(reader)
+            return .failure(failure)
+        }
+        // Raw reads anything; with only the filter that passes data through, it's not
+        // compressed.
+        guard layout == .archive || archive_filter_count(reader) > 1 else {
+            archive_read_free(reader)
+            return .failure(.notCompressed)
+        }
+        return .success(reader)
+    }
+
+    /// The entry's path, in UTF-8 when libarchive can convert it.
+    static func pathname(_ entry: OpaquePointer) -> Result<String, ArchiveError> {
+        .fromOptional(
+            (archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry))
+                .map { String(cString: $0) },
+            error: .unreadable("The archive has an entry without a name.")
+        )
+    }
+
+    /// The path the entry is a hard link to, if it's one.
+    static func hardlink(_ entry: OpaquePointer) -> String? {
+        (archive_entry_hardlink_utf8(entry) ?? archive_entry_hardlink(entry))
+            .map { String(cString: $0) }
+    }
+
+    static func readFailure(_ reader: OpaquePointer) -> ArchiveError {
+        archive_read_has_encrypted_entries(reader) > 0
+            ? .encrypted
+            : .unreadable(message(reader) ?? "The archive is damaged.")
+    }
+
+    static func writeFailure(_ writer: OpaquePointer, path: String) -> ArchiveError {
+        .unwritable(path: path, message: message(writer) ?? "libarchive gave no reason.")
+    }
+
+    private static func message(_ archive: OpaquePointer) -> String? {
+        archive_error_string(archive).map { String(cString: $0) }
+    }
+}

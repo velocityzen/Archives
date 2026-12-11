@@ -1,0 +1,159 @@
+import ArchiveKit
+import CArchive
+import Darwin
+import Foundation
+
+/// An entry to write into an archive.
+struct Entry: Hashable, Sendable, CustomStringConvertible {
+    enum Kind: Hashable, Sendable {
+        case file([UInt8], executable: Bool = false)
+        case directory
+        case symlink(String)
+        case hardlink(String)
+    }
+
+    var path: String
+    var kind: Kind
+    /// Seconds since 1970, or the writer's default.
+    var modified: Int? = nil
+    /// The entry's mode, or 644 for a file, 755 for an executable, a folder or a symlink.
+    var permissions: Int? = nil
+
+    var description: String {
+        let time = (modified.map { " @\($0)" } ?? "") + (permissions.map { " " + String($0, radix: 8) } ?? "")
+        switch kind {
+            case .file(let bytes, let executable):
+                let shown = bytes.count <= 16 ? "\(bytes)" : "\(bytes.count) bytes"
+                return "\(path.debugDescription): file\(executable ? " +x" : "") \(shown)\(time)"
+            case .directory:
+                return "\(path.debugDescription): directory\(time)"
+            case .symlink(let target):
+                return "\(path.debugDescription) -> \(target.debugDescription)"
+            case .hardlink(let target):
+                return "\(path.debugDescription) => \(target.debugDescription)"
+        }
+    }
+}
+
+/// The formats and filters libarchive writes, for archives the tests make.
+enum WriteFormat: String, CaseIterable, Sendable {
+    case pax, gnutar, ustar, zip, sevenZip, raw
+}
+
+enum WriteFilter: String, CaseIterable, Sendable {
+    case none, gzip, bzip2, xz
+}
+
+extension WriteFormat {
+    /// The format Archives extracts what this writes as, with `filter`.
+    func archiveFormat(_ filter: WriteFilter = .none) -> ArchiveFormat {
+        switch (self, filter) {
+            case (.zip, _): .zip
+            case (.sevenZip, _): .sevenZip
+            case (.raw, .bzip2): .bzip2
+            case (.raw, _): .gzip
+            case (_, .none): .tar
+            case (_, .gzip): .tarGz
+            case (_, .bzip2): .tarBz2
+            case (_, .xz): .tarXz
+        }
+    }
+}
+
+struct WriteError: Error, CustomStringConvertible {
+    let description: String
+}
+
+/// Writes archives with libarchive, in the UTF-8 locale the extractor reads them in.
+enum ArchiveWriter {
+    static func write(
+        _ entries: [Entry],
+        format: WriteFormat,
+        filter: WriteFilter = .none,
+        to url: URL
+    ) throws(WriteError) {
+        let locale = newlocale(LC_CTYPE_MASK, "UTF-8", nil)
+        let previous = uselocale(locale)
+        defer {
+            uselocale(previous)
+            freelocale(locale)
+        }
+
+        let archive = archive_write_new()!
+        defer { archive_write_free(archive) }
+
+        func check(_ status: Int32, _ step: String) throws(WriteError) {
+            guard status >= ARCHIVE_WARN else {
+                let message = archive_error_string(archive).map { String(cString: $0) } ?? "?"
+                throw WriteError(description: "\(step): \(message)")
+            }
+        }
+
+        switch format {
+            case .pax: try check(archive_write_set_format_pax_restricted(archive), "pax")
+            case .gnutar: try check(archive_write_set_format_gnutar(archive), "gnutar")
+            case .ustar: try check(archive_write_set_format_ustar(archive), "ustar")
+            case .zip: try check(archive_write_set_format_zip(archive), "zip")
+            case .sevenZip: try check(archive_write_set_format_7zip(archive), "7zip")
+            case .raw: try check(archive_write_set_format_raw(archive), "raw")
+        }
+        switch filter {
+            case .none: break
+            case .gzip: try check(archive_write_add_filter_gzip(archive), "gzip")
+            case .bzip2: try check(archive_write_add_filter_bzip2(archive), "bzip2")
+            case .xz: try check(archive_write_add_filter_xz(archive), "xz")
+        }
+        try check(archive_write_open_filename(archive, url.path), "open")
+
+        for spec in entries {
+            let entry = archive_entry_new()!
+            defer { archive_entry_free(entry) }
+
+            archive_entry_set_pathname_utf8(entry, spec.path)
+            if let modified = spec.modified {
+                archive_entry_set_mtime(entry, modified, 0)
+            }
+            switch spec.kind {
+                case .file(let bytes, let executable):
+                    archive_entry_set_filetype(entry, UInt32(S_IFREG))
+                    archive_entry_set_perm(entry, mode_t(spec.permissions ?? (executable ? 0o755 : 0o644)))
+                    archive_entry_set_size(entry, Int64(bytes.count))
+                case .directory:
+                    archive_entry_set_filetype(entry, UInt32(S_IFDIR))
+                    archive_entry_set_perm(entry, mode_t(spec.permissions ?? 0o755))
+                case .symlink(let target):
+                    archive_entry_set_filetype(entry, UInt32(S_IFLNK))
+                    archive_entry_set_perm(entry, 0o755)
+                    archive_entry_set_symlink_utf8(entry, target)
+                case .hardlink(let target):
+                    archive_entry_set_filetype(entry, UInt32(S_IFREG))
+                    archive_entry_set_perm(entry, 0o644)
+                    archive_entry_set_hardlink_utf8(entry, target)
+            }
+            try check(archive_write_header(archive, entry), "header of \(spec)")
+
+            if case .file(let bytes, _) = spec.kind, !bytes.isEmpty {
+                let written = bytes.withUnsafeBytes { buffer in
+                    archive_write_data(archive, buffer.baseAddress, buffer.count)
+                }
+                guard written == bytes.count else {
+                    throw WriteError(description: "data of \(spec): wrote \(written)")
+                }
+            }
+        }
+        try check(archive_write_close(archive), "close")
+    }
+
+    /// The archive's bytes, written to a file in `sandbox` and read back.
+    static func bytes(
+        _ entries: [Entry],
+        format: WriteFormat,
+        filter: WriteFilter = .none,
+        in sandbox: Sandbox
+    ) throws(WriteError) -> [UInt8] {
+        let url = sandbox.file("written-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try write(entries, format: format, filter: filter, to: url)
+        return FileManager.default.contents(atPath: url.path).map(Array.init) ?? []
+    }
+}

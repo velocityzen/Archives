@@ -71,3 +71,6 @@ Thumbs.db
 *.secrets
 .env
 .env.*
+
+# Hegel test database
+.hegel/

@@ -1,44 +1,39 @@
 import Sparkle
 import SwiftUI
 
-// A simple view for the "Check for Updates..." menu item
+/// The "Check for Updates…" menu item, enabled while the updater can check.
 struct CheckForUpdatesView: View {
-    @State private var checkForUpdatesViewModel = CheckForUpdatesViewModel()
+    let viewModel: CheckForUpdatesViewModel
 
     var body: some View {
-        Button("Check for Updates…", action: checkForUpdatesViewModel.checkForUpdates)
-            .disabled(!checkForUpdatesViewModel.canCheckForUpdates)
+        Button("Check for Updates…", action: viewModel.checkForUpdates)
+            .disabled(!viewModel.canCheckForUpdates)
     }
 }
 
-// View model for the update checker
+/// Whether `updater` can check for updates, as it says, and its check. The updater is the one
+/// the app makes once, as Sparkle's SwiftUI guide has it: a view's `@State` default is made
+/// again each time the view is, which would make and start another updater each time.
 @Observable
+@MainActor
 final class CheckForUpdatesViewModel {
-    var canCheckForUpdates = false
+    private(set) var canCheckForUpdates = false
 
-    private let updaterController: SPUStandardUpdaterController
-    private var observation: NSKeyValueObservation?
+    @ObservationIgnored private let updater: SPUUpdater
+    @ObservationIgnored private var observation: NSKeyValueObservation?
 
-    init() {
-        // Create the updater controller
-        self.updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
-
-        // Observe the updater's canCheckForUpdates property using KVO
-        observation = updaterController.updater.observe(
-            \.canCheckForUpdates, options: [.new, .initial]
-        ) { [weak self] _, change in
-            guard let self else { return }
+    init(updater: SPUUpdater) {
+        self.updater = updater
+        observation = updater.observe(\.canCheckForUpdates, options: [.new, .initial]) {
+            [weak self] _, change in
+            let canCheck = change.newValue ?? false
             Task { @MainActor in
-                self.canCheckForUpdates = change.newValue ?? false
+                self?.canCheckForUpdates = canCheck
             }
         }
     }
 
     func checkForUpdates() {
-        updaterController.updater.checkForUpdates()
+        updater.checkForUpdates()
     }
 }

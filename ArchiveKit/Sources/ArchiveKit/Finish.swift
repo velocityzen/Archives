@@ -95,17 +95,22 @@ struct Folder: Sendable {
 /// aren't Finish's to quarantine: libarchive gave them the quarantine while it had them open,
 /// see ``Extraction``. Those are in `quarantinedFiles`, and only the folders they're in are
 /// Finish's.
+///
+/// `onProgress` is called before each item is finished, as Extraction calls it between entries,
+/// so a helper that's finishing many items still tells the app it's alive.
 enum Finish {
     static func apply(
         quarantine: [UInt8]?,
         folders: [String: Folder],
         to extracted: Set<String>,
         quarantinedFiles: Set<String> = [],
-        under root: String
+        under root: String,
+        onProgress: @escaping () -> Void = {}
     ) -> Result<Void, ArchiveError> {
         let names =
             quarantine == nil
-            ? Names([], folders: folders) : Names(extracted, inside: quarantinedFiles, folders: folders)
+            ? Names([], folders: folders, onProgress: onProgress)
+            : Names(extracted, inside: quarantinedFiles, folders: folders, onProgress: onProgress)
         guard quarantine != nil || !names.isEmpty else {
             return .success(())
         }
@@ -121,12 +126,13 @@ enum Finish {
                 return .failure(.unquarantined(path: root, errno: errno))
             }
         }
-        return Walk(quarantine: quarantine).finish(names, in: folder, at: { root })
+        return Walk(quarantine: quarantine, onProgress: onProgress).finish(names, in: folder, at: { root })
     }
 }
 
 private struct Walk {
     let quarantine: [UInt8]?
+    let onProgress: () -> Void
 
     /// Finishes what `names` holds in `folder`, whose path `path` gives, for messages.
     func finish(_ names: Names, in folder: Int32, at path: () -> String) -> Result<Void, ArchiveError> {
@@ -148,6 +154,7 @@ private struct Walk {
     private func finish(
         _ name: [CChar], _ inside: Names, listed: Status?, in folder: Int32, at path: () -> String
     ) -> Result<Void, ArchiveError> {
+        onProgress()
         guard let status = listed ?? Status(of: name, in: folder) else {
             // Not there: it failed before it was written, or what it's in isn't a folder.
             return errno == ENOENT || errno == ENOTDIR ? .success(()) : .failure(.unwritable(path: path(), errno: errno))
@@ -365,18 +372,24 @@ private struct Names {
     init() {}
 
     /// The names of `paths`, of the folders `inside` are in, and of `folders`, with their
-    /// entries' modes and times.
-    init(_ paths: Set<String>, inside: Set<String> = [], folders: [String: Folder]) {
+    /// entries' modes and times. `onProgress` is called before each path is inserted.
+    init(
+        _ paths: Set<String>, inside: Set<String> = [], folders: [String: Folder],
+        onProgress: () -> Void = {}
+    ) {
         for path in paths {
+            onProgress()
             insert(path.utf8[...], folder: nil)
         }
         for path in inside {
+            onProgress()
             // Only the folders it's in: what's before its last name.
             if let slash = path.utf8.lastIndex(of: Self.slash) {
                 insert(path.utf8[..<slash], folder: nil)
             }
         }
         for (path, folder) in folders {
+            onProgress()
             insert(path.utf8[...], folder: folder)
         }
     }

@@ -783,6 +783,29 @@ struct ProcessTests {
         #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["a", "a/b.txt", "c\nd"])
     }
 
+    /// A helper that finishes many folders once libarchive is done, quarantining each and giving
+    /// it its mode and times, still says it's alive, and isn't ended as stalled.
+    @Test
+    func isNotStalledWhileItFinishes() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("folders.tar")
+        try ArchiveWriter.write(
+            (0..<10_000).map {
+                Entry(path: "top/\($0 / 100)/\($0)", kind: .directory, modified: 1_200_000_000)
+            },
+            format: .pax, to: archive)
+        Disk.setQuarantine(QuarantineTests.value, on: archive)
+
+        let result = await ExtractionProcess.extract(
+            archive, as: .tar, into: sandbox.destination, helper: TestExtractor.helper,
+            stalledAfter: .milliseconds(500))
+
+        #expect(result.failure == nil)
+        let last = "top/99/9999"
+        #expect(Disk.modificationTime(of: last, under: sandbox.destination) == 1_200_000_000)
+        #expect(Disk.quarantine(of: last, under: sandbox.destination) != nil)
+    }
+
     /// A helper whose app goes away while it reads a header, as a quit or a crash takes both
     /// ends of its pipes, is cancelled rather than ended by SIGPIPE when it next tells of an
     /// entry: it still quarantines what it wrote and gives its folders their times. The archive

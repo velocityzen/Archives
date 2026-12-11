@@ -104,7 +104,7 @@ struct Extraction {
                     // Finished either way: a failure leaves what was extracted before it.
                     let finished = Finish.apply(
                         quarantine: quarantine, folders: folders, to: extracted, quarantinedFiles: quarantined,
-                        under: root)
+                        under: root, onProgress: onProgress)
                     return copied.flatMap { finished }
                 }
         }

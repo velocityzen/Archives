@@ -49,16 +49,34 @@ enum LibArchive {
         }
     }
 
-    /// Writes `entry`'s header with `writer`, which makes the item for it.
+    /// Writes `entry`'s header with `writer`, which makes the item for it, with the options of
+    /// what it is: see ``options`` and ``folderOptions``.
     static func writeHeader(_ writer: OpaquePointer, _ entry: OpaquePointer) -> Int32 {
-        umaskLock.withLock { _ in archive_write_header(writer, entry) }
+        archive_write_disk_set_options(
+            writer, archive_entry_filetype(entry) == mode_t(S_IFDIR) ? folderOptions : options)
+        return umaskLock.withLock { _ in archive_write_header(writer, entry) }
     }
 
-    /// A writer to disk, freed once used. Times and modes are restored, a folder's too when
-    /// it was made for an entry inside it before its own: what an entry's mode should be, as
-    /// tar restores it for anyone but root, is Extraction's to set. macOS metadata, such as a
-    /// zip's __MACOSX, is restored as ditto restores it. No entry is written through a
-    /// symlink, or to a path with `..`.
+    /// What the writer restores: times and modes, and macOS metadata, such as a zip's __MACOSX,
+    /// as ditto restores it. No entry is written through a symlink, or to a path with `..`.
+    /// XATTR sets the extended attributes an entry has: the extraction gives a file only the
+    /// quarantine, see ``Extraction``.
+    private static let options =
+        ARCHIVE_EXTRACT_TIME
+        | ARCHIVE_EXTRACT_PERM
+        | ARCHIVE_EXTRACT_MAC_METADATA
+        | ARCHIVE_EXTRACT_XATTR
+        | ARCHIVE_EXTRACT_SECURE_SYMLINKS
+        | ARCHIVE_EXTRACT_SECURE_NODOTDOT
+
+    /// A folder's: the same, but for its mode, which Finish sets once libarchive is done, as it
+    /// sets the folder's times. With its mode, libarchive sets it when it closes, every folder
+    /// one after another by its path, where a helper can't say it's alive: 80,000 folders take
+    /// 3 seconds.
+    private static let folderOptions = options & ~ARCHIVE_EXTRACT_PERM
+
+    /// A writer to disk, freed once used. What an entry's mode should be, as tar restores it for
+    /// anyone but root, is Extraction's to set; a folder's times and mode are Finish's.
     ///
     /// The writer is closed by `close`, whose failure is the extraction's. Freeing it after a
     /// failure can't hide the failure that ended the extraction.
@@ -68,17 +86,7 @@ enum LibArchive {
                 guard let writer = umaskLock.withLock({ _ in archive_write_disk_new() }) else {
                     return .failure(.unwritable(path: "", message: "libarchive is out of memory."))
                 }
-                // XATTR sets the extended attributes an entry has: the extraction gives a file
-                // only the quarantine, see ``Extraction``.
-                archive_write_disk_set_options(
-                    writer,
-                    ARCHIVE_EXTRACT_TIME
-                        | ARCHIVE_EXTRACT_PERM
-                        | ARCHIVE_EXTRACT_MAC_METADATA
-                        | ARCHIVE_EXTRACT_XATTR
-                        | ARCHIVE_EXTRACT_SECURE_SYMLINKS
-                        | ARCHIVE_EXTRACT_SECURE_NODOTDOT
-                )
+                archive_write_disk_set_options(writer, options)
                 return .success(writer)
             },
             dispose: { writer in

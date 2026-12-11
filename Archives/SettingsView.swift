@@ -16,7 +16,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section("After successful extraction") {
-                Toggle("Delete archive", isOn: $deleteAfterExtraction)
+                Toggle("Move archive to Trash", isOn: $deleteAfterExtraction)
                 Toggle("Quit app", isOn: $quitAfterExtraction)
             }
         }

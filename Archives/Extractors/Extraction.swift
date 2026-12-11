@@ -7,8 +7,9 @@ import Foundation
 /// Several items at the archive's top level go into a new folder named as the archive without
 /// its format's extension: x.tar.gz into x, or x 1 when x is taken. A single folder goes beside
 /// the archive as it is, and so does a single file, unless `folderForSingleFile`: a compressed
-/// file, such as a .gz, is a single file. With `deleteAfterExtraction`, the archive is removed
-/// once it's extracted.
+/// file, such as a .gz, is a single file. With `deleteAfterExtraction`, the archive is moved to
+/// the Trash once it's extracted, so it can be put back; when it can't be, it's kept, and the
+/// extraction fails with ``ExtractionError/notTrashed(_:)``.
 @concurrent
 nonisolated func extractArchive(
     at url: URL,
@@ -30,7 +31,7 @@ nonisolated func extractArchive(
             settle(folder, folderForSingleFile: folderForSingleFile)
         }
         .tap { _ in
-            deleteAfterExtraction ? removeFile(at: url) : .success(())
+            deleteAfterExtraction ? trashFile(at: url).map { _ in } : .success(())
         }
 }
 
@@ -83,6 +84,9 @@ enum ExtractionError: LocalizedError {
     case unsupportedFormat(String)
     case archive(ArchiveError)
     case fileSystemError(Error)
+    /// The archive was extracted, but couldn't be moved to the Trash, as on a volume with none,
+    /// and was kept.
+    case notTrashed(Error)
 
     var errorDescription: String? {
         switch self {
@@ -92,6 +96,9 @@ enum ExtractionError: LocalizedError {
                 return error.localizedDescription
             case .fileSystemError(let error):
                 return error.localizedDescription
+            case .notTrashed(let error):
+                return "Extracted, but the archive couldn't be moved to the Trash, so it's kept: "
+                    + error.localizedDescription
         }
     }
 }

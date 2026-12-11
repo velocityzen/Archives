@@ -71,6 +71,19 @@ nonisolated func itemType(at url: URL) -> FileAttributeType? {
     return attributes?[.type] as? FileAttributeType
 }
 
+/// Moves the item at `url` to the Trash, its volume's, and returns where it went, when the
+/// Trash says. On a volume with no Trash, as some network shares are, it fails, and the item
+/// stays where it is: nothing is deleted outright.
+nonisolated func trashFile(at url: URL) -> Result<URL?, ExtractionError> {
+    var trashed: NSURL?
+    do {
+        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        return .success(trashed as URL?)
+    } catch {
+        return .failure(.notTrashed(error))
+    }
+}
+
 nonisolated func removeFile(at url: URL) -> Result<Void, ExtractionError> {
     do {
         try FileManager.default.removeItem(at: url)

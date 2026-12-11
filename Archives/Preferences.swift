@@ -11,6 +11,8 @@ nonisolated struct Preference<Value: Sendable>: Sendable {
 /// with @AppStorage, whose default is used until the setting is first changed, so both take it
 /// from here: two defaults would let Settings show one value while the app acts on the other.
 nonisolated enum Preferences {
+    /// An archive that's extracted is moved to the Trash. The key is as it was when the archive
+    /// was deleted, so the setting carries over.
     static let deleteAfterExtraction = Preference(key: "deleteAfterExtraction", defaultValue: false)
     static let quitAfterExtraction = Preference(key: "quitAfterExtraction", defaultValue: true)
     /// An archive holding a single file extracts it into a new folder, as one holding several

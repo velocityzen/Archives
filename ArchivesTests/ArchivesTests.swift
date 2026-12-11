@@ -412,24 +412,49 @@ final class ExtractionTests {
         }
     }
 
-    /// With deleteAfterExtraction, the archive goes once it's extracted, and stays when the
-    /// extraction fails.
+    /// With deleteAfterExtraction, the archive goes to the Trash once it's extracted, and stays
+    /// when the extraction fails.
     @Test
-    func deletesTheArchiveOnlyWhenItExtracts() async throws {
-        let archive = try make(.tarGz, named: "Photos")
+    func trashesTheArchiveOnlyWhenItExtracts() async throws {
+        let name = "Photos \(UUID().uuidString)"
+        let archive = try make(.tarGz, named: name)
+        let bytes = try Data(contentsOf: archive)
         let broken = folder.appendingPathComponent("Broken.zip")
         FileManager.default.createFile(atPath: broken.path, contents: Data("not a zip".utf8))
+        let trash = try FileManager.default.url(
+            for: .trashDirectory, in: .userDomainMask, appropriateFor: archive, create: false)
+        let inTrash = trash.appendingPathComponent(archive.lastPathComponent)
+        defer { try? FileManager.default.removeItem(at: inTrash) }
 
         let extracted = await extractArchive(at: archive, deleteAfterExtraction: true)
         let failed = await extractArchive(at: broken, deleteAfterExtraction: true)
 
-        #expect((try? extracted.get()) != nil)
+        #expect((try? extracted.get())?.lastPathComponent == name)
         #expect(!FileManager.default.fileExists(atPath: archive.path))
+        #expect(try Data(contentsOf: inTrash) == bytes)
         guard case .failure(.archive(.unreadable)) = failed else {
             Issue.record("Expected an unreadable archive, got \(failed)")
             return
         }
         #expect(FileManager.default.fileExists(atPath: broken.path))
+    }
+
+    /// An item moved to the Trash goes from where it was, and the Trash says where it went; one
+    /// that can't be moved stays, and is said not to be trashed.
+    @Test
+    func trashesAnItemAndSaysWhereItWent() throws {
+        let item = folder.appendingPathComponent("Old \(UUID().uuidString).zip")
+        FileManager.default.createFile(atPath: item.path, contents: contents)
+
+        let trashed = try #require(try trashFile(at: item).get())
+        defer { try? FileManager.default.removeItem(at: trashed) }
+
+        #expect(!FileManager.default.fileExists(atPath: item.path))
+        #expect(try Data(contentsOf: trashed) == contents)
+        guard case .failure(.notTrashed) = trashFile(at: item) else {
+            Issue.record("Expected an item no longer there not to be trashed")
+            return
+        }
     }
 
     /// A file of no format Archives extracts fails, and makes no folder.

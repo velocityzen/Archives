@@ -88,6 +88,9 @@ public enum ExtractionProcess {
     ///
     /// The extraction starts once the process that started this one writes a byte to its
     /// standard input, and is cancelled when that closes: before the byte, nothing's extracted.
+    /// It's cancelled too when what it tells can't be written, as no one reads it: that process
+    /// has gone, as a quit or a crash takes it. Either way it's finished as a cancelled one is,
+    /// rather than ended by SIGPIPE.
     public static func serve(_ arguments: [String]) -> Int32? {
         guard arguments.count > 1, arguments[1] == argument else {
             return nil
@@ -97,6 +100,7 @@ public enum ExtractionProcess {
         else {
             return EX_USAGE
         }
+        _ = fcntl(STDOUT_FILENO, F_SETNOSIGPIPE, 1)
 
         let cancellation = Cancellation()
         if readByte(STDIN_FILENO) == nil {
@@ -108,7 +112,7 @@ public enum ExtractionProcess {
             }
         }
 
-        let output = Output()
+        let output = Output(cancellation: cancellation)
         let extraction = Extraction(
             source: arguments[2],
             format: format,
@@ -141,9 +145,15 @@ public enum ExtractionProcess {
     /// Writes messages to standard output, `alive` no more than every quarter second.
     ///
     /// Each entry is written as it comes, before the entry is: when the helper is ended, the app
-    /// quarantines what it was told of, which has to be everything written.
+    /// quarantines what it was told of, which has to be everything written. A message that
+    /// can't be written cancels the extraction: no one's left to read it.
     private final class Output: Sendable {
         private let lastAlive = Mutex(ContinuousClock.now)
+        private let cancellation: Cancellation
+
+        init(cancellation: Cancellation) {
+            self.cancellation = cancellation
+        }
 
         func send(_ message: Message) {
             write(message.encoded[...])
@@ -171,7 +181,10 @@ public enum ExtractionProcess {
             while offset < bytes.count {
                 let wrote = Darwin.write(STDOUT_FILENO, bytes.baseAddress! + offset, bytes.count - offset)
                 if wrote < 0 {
-                    guard errno == EINTR else { return }
+                    guard errno == EINTR else {
+                        cancellation.cancel()
+                        return
+                    }
                     continue
                 }
                 offset += wrote
@@ -274,6 +287,9 @@ public enum ExtractionProcess {
             }
 
             var request = input[1]
+            // A helper that has already ended fails the write, rather than ending the app by
+            // SIGPIPE.
+            _ = fcntl(request, F_SETNOSIGPIPE, 1)
             if cancellation.isCancelled {
                 close(request)
                 request = -1

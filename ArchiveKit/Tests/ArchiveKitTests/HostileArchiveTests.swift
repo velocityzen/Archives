@@ -782,4 +782,85 @@ struct ProcessTests {
         #expect(told.withLock { $0 } == ["a", "a/b.txt", "c\nd"])
         #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["a", "a/b.txt", "c\nd"])
     }
+
+    /// A helper whose app goes away while it reads a header, as a quit or a crash takes both
+    /// ends of its pipes, is cancelled rather than ended by SIGPIPE when it next tells of an
+    /// entry: it still quarantines what it wrote and gives its folders their times. The archive
+    /// is a FIFO, so the helper waits in that header read until the test, having closed both
+    /// pipes, writes the rest of it.
+    @Test
+    func finishesWhenTheAppGoesAway() async throws {
+        let sandbox = Sandbox()
+        let tar = try ArchiveWriter.bytes(
+            [
+                Entry(path: "dir", kind: .directory, modified: 1_200_000_000),
+                Entry(path: "dir/a.txt", kind: .file(Array("a".utf8))),
+                // Enough for each of libarchive's readers to read ahead what it looks for.
+                Entry(path: "dir/pad.bin", kind: .file([UInt8](repeating: 0, count: 128 * 1024))),
+                Entry(path: "dir/b.txt", kind: .file(Array("b".utf8))),
+            ], format: .pax, in: sandbox)
+        let rest = try #require(tar.firstRange(of: Array("dir/b.txt".utf8))).lowerBound
+        let archive = sandbox.file("a.tar")
+        try #require(mkfifo(archive.path, 0o644) == 0)
+        Disk.setQuarantine(QuarantineTests.value, on: archive)
+
+        let input = Pipe()
+        let output = Pipe()
+        let helper = Process()
+        helper.executableURL = TestExtractor.helper
+        helper.arguments = [
+            ExtractionProcess.argument, archive.path, ArchiveFormat.tar.identifier, sandbox.destination.path,
+        ]
+        helper.environment = [:]
+        helper.standardInput = input
+        helper.standardOutput = output
+        helper.standardError = FileHandle.nullDevice
+        try helper.run()
+        defer {
+            if helper.isRunning {
+                helper.terminate()
+            }
+        }
+        try input.fileHandleForWriting.write(contentsOf: Data([1]))
+
+        // The FIFO opens to write once the helper has it open to read.
+        var descriptor: Int32 = -1
+        let deadline = ContinuousClock.now + .seconds(10)
+        while descriptor < 0, ContinuousClock.now < deadline {
+            descriptor = open(archive.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+            if descriptor < 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try #require(descriptor >= 0, "The helper didn't open the archive.")
+        _ = fcntl(descriptor, F_SETFL, 0)
+        // Not ended by SIGPIPE itself when the helper is.
+        _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+        let fifo = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        try fifo.write(contentsOf: Data(tar[..<rest]))
+
+        var told: [UInt8] = []
+        while told.firstRange(of: Array("edir/pad.bin\0".utf8)) == nil {
+            let read = output.fileHandleForReading.availableData
+            guard !read.isEmpty else {
+                break
+            }
+            told += read
+        }
+        // It reads pad.bin's data, and waits for the next header.
+        try await Task.sleep(for: .milliseconds(200))
+
+        try input.fileHandleForWriting.close()
+        try output.fileHandleForReading.close()
+        try? fifo.write(contentsOf: Data(tar[rest...]))
+        try? fifo.close()
+        helper.waitUntilExit()
+
+        #expect(helper.terminationReason == .exit, "Ended by signal \(helper.terminationStatus)")
+        #expect(helper.terminationStatus == 0)
+        for path in ["", "dir"] {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(path.debugDescription)")
+        }
+        #expect(Disk.modificationTime(of: "dir", under: sandbox.destination) == 1_200_000_000)
+    }
 }

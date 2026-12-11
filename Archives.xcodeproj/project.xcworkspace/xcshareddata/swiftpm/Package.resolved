@@ -1,13 +1,13 @@
 {
-  "originHash" : "62731c208685212565d1e3af66d91760d9274f222498b26eea7ff824cd26809b",
+  "originHash" : "44a2935253076444dd3b98214ba8d0b2be04065b67f5b70de38edd376bdd5617",
   "pins" : [
     {
       "identity" : "fp-swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/velocityzen/fp-swift.git",
       "state" : {
-        "revision" : "950992f2222d4fa7e8e31dbe9d091b1bde3e0062",
-        "version" : "0.3.0"
+        "revision" : "87ec183a1dbb1eb3bba5c61a1310a458b4c81039",
+        "version" : "4.9.0"
       }
     },
     {

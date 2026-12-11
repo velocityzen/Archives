@@ -638,7 +638,7 @@
 			repositoryURL = "https://github.com/velocityzen/fp-swift.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.2.0;
+				minimumVersion = 4.9.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

@@ -124,22 +124,24 @@ struct ArchiveView: View {
                 } else if let failure = onlyFailure {
                     failedItemView(failure.item, message: failure.message)
                 } else if state.hasCompleted && !state.hasErrors {
-                    HStack {
+                    // As far apart as a row's icon and name, which it lines up with above the list.
+                    HStack(spacing: 12) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                         Text("All files extracted")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-
+                    .padding(.horizontal)
                 }
             }
-            // Above the list, as tall as what it shows, and no less than its minimum. Alone, as
-            // tall as the window.
+            // Above the list, as tall as what it shows, and no less than its minimum, at the left,
+            // as the rows are. Alone, as tall as the window, in the middle.
             .padding(.vertical, state.hasMultiple ? 4 : 0)
             .frame(
                 maxWidth: .infinity, minHeight: state.hasMultiple ? Self.minimumHeaderHeight : nil,
-                maxHeight: state.hasMultiple ? nil : .infinity
+                maxHeight: state.hasMultiple ? nil : .infinity,
+                alignment: state.hasMultiple ? .leading : .center
             )
             .fixedSize(horizontal: false, vertical: state.hasMultiple)
             .onGeometryChange(for: CGFloat.self) { proxy in
@@ -183,8 +185,9 @@ struct ArchiveView: View {
     }
 
     private func currentItemView(_ item: ArchiveItem) -> some View {
-        // Closer together above the list, where the header is shorter.
-        VStack(spacing: state.hasMultiple ? 4 : 8) {
+        // Closer together above the list, where the header is shorter, and at the left, the bar
+        // as wide as the window.
+        VStack(alignment: state.hasMultiple ? .leading : .center, spacing: state.hasMultiple ? 4 : 8) {
             Text("Extracting \(item.filename)")
                 .font(.headline)
                 .lineLimit(1)
@@ -192,7 +195,7 @@ struct ArchiveView: View {
 
             progressBar(item.progress)
                 .controlSize(state.hasMultiple ? .small : .regular)
-                .frame(maxWidth: 220)
+                .frame(maxWidth: state.hasMultiple ? .infinity : 220)
 
             if let others = othersCaption {
                 Text(others)

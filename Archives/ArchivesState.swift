@@ -4,6 +4,9 @@ struct ArchiveItem: Identifiable, Equatable {
     let id = UUID()
     let url: URL
     var status: ItemStatus
+    /// How much of the archive has been read while it extracts, from 0 to 1, once its helper
+    /// has said.
+    var progress: Double?
 
     var filename: String { url.lastPathComponent }
 
@@ -24,8 +27,11 @@ class ArchivesState {
     @ObservationIgnored @AppStorage(Preferences.folderForSingleFile) var folderForSingleFile: Bool
 
     /// Extracts an archive, given whether to delete it after and to put a single file in a
-    /// folder.
-    typealias Extract = @Sendable (URL, Bool, Bool) async -> Result<URL, ExtractionError>
+    /// folder, telling how far it has got, from 0 to 1, as it goes.
+    typealias Extract =
+        @Sendable (URL, Bool, Bool, @escaping @Sendable (Double) -> Void) async -> Result<
+            URL, ExtractionError
+        >
 
     /// How many archives extract at once: one fewer than the Mac's active cores, which leaves
     /// one for the app and the rest of the Mac, and at least one. Each extracts in a process
@@ -54,9 +60,12 @@ class ArchivesState {
         limit: Int = ArchivesState.extractionLimit,
         quitDelay: Duration = .seconds(3),
         terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) },
-        extract: @escaping Extract = { url, deleteAfterExtraction, folderForSingleFile in
+        extract: @escaping Extract = {
+            url, deleteAfterExtraction, folderForSingleFile, onProgress in
             await extractArchive(
-                at: url, deleteAfterExtraction: deleteAfterExtraction, folderForSingleFile: folderForSingleFile)
+                at: url, deleteAfterExtraction: deleteAfterExtraction,
+                folderForSingleFile: folderForSingleFile,
+                onProgress: onProgress)
         }
     ) {
         _deleteAfterExtraction = AppStorage(Preferences.deleteAfterExtraction, store: store)
@@ -178,8 +187,13 @@ class ArchivesState {
         let url = items[index].url
         let deleteAfterExtraction = deleteAfterExtraction
         let folderForSingleFile = folderForSingleFile
+        let onProgress: @Sendable (Double) -> Void = { [weak self] fraction in
+            Task { @MainActor in
+                self?.setProgress(fraction, of: id)
+            }
+        }
         tasks[id] = Task {
-            let result = await extract(url, deleteAfterExtraction, folderForSingleFile)
+            let result = await extract(url, deleteAfterExtraction, folderForSingleFile, onProgress)
             tasks[id] = nil
 
             if let currentIndex = items.firstIndex(where: { $0.id == id }) {
@@ -194,6 +208,17 @@ class ArchivesState {
             extracting -= 1
             processQueue()
         }
+    }
+
+    /// Sets how far the item `id` has got, while it extracts, and only forward: what it tells
+    /// arrives in tasks of its own.
+    private func setProgress(_ fraction: Double, of id: ArchiveItem.ID) {
+        guard let index = items.firstIndex(where: { $0.id == id }),
+            items[index].status == .extracting
+        else {
+            return
+        }
+        items[index].progress = max(items[index].progress ?? 0, fraction)
     }
 
     private var isSettingsWindowOpen: Bool {

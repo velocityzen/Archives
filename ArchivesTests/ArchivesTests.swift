@@ -590,7 +590,7 @@ struct QueueTests {
         let running = Mutex((now: 0, most: 0))
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: limit,
-            extract: { url, _, _ in
+            extract: { url, _, _, _ in
                 running.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
                 try? await Task.sleep(for: .milliseconds(50))
                 running.withLock { $0.now -= 1 }
@@ -623,7 +623,7 @@ struct QueueTests {
         let quits = Mutex(0)
         let state = ArchivesState(
             store: store, quitDelay: .milliseconds(200), terminate: { quits.withLock { $0 += 1 } },
-            extract: { url, _, _ in
+            extract: { url, _, _, _ in
                 if url.lastPathComponent == "second.zip" {
                     try? await Task.sleep(for: .milliseconds(500))
                 }
@@ -658,7 +658,7 @@ struct QueueTests {
         let ended = Mutex(0)
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: 2,
-            extract: { url, _, _ in
+            extract: { url, _, _, _ in
                 started.withLock { $0 += 1 }
                 defer { ended.withLock { $0 += 1 } }
                 do {
@@ -697,7 +697,7 @@ struct QueueTests {
         let calls = Mutex([String: Int]())
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: 1,
-            extract: { url, _, _ in
+            extract: { url, _, _, _ in
                 let name = url.lastPathComponent
                 let call = calls.withLock { calls in
                     calls[name, default: 0] += 1
@@ -727,6 +727,45 @@ struct QueueTests {
         try await Self.wait { state.hasCompleted }
         #expect(!state.hasErrors)
         #expect(calls.withLock { $0 } == ["failing.zip": 2, "slow.zip": 1])
+    }
+
+    /// An archive extracting has its own progress, as its extraction tells it, which only goes
+    /// forward, and isn't changed once it's done.
+    @Test
+    func keepsEachArchivesProgress() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let release = Mutex(false)
+        let tellers = Mutex<[@Sendable (Double) -> Void]>([])
+        let state = ArchivesState(
+            store: try Self.store(in: folder), limit: 2,
+            extract: { url, _, _, onProgress in
+                tellers.withLock { $0.append(onProgress) }
+                let share = url.lastPathComponent == "first.zip" ? 0.25 : 0.5
+                onProgress(share)
+                onProgress(share / 2)
+                while !release.withLock({ $0 }) {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                return .success(url.deletingPathExtension())
+            })
+
+        state.enqueue([folder.appending(path: "first.zip"), folder.appending(path: "second.zip")])
+        try await Self.wait { state.items.map(\.progress) == [0.25, 0.5] }
+        // Told less later, still as far as it was.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state.items.map(\.progress) == [0.25, 0.5])
+
+        release.withLock { $0 = true }
+        try await Self.wait { state.hasCompleted }
+        for tell in tellers.withLock({ $0 }) {
+            tell(1)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
+        #expect(state.items.map(\.progress) == [0.25, 0.5])
     }
 
     /// Waits up to 10 seconds for `condition`.

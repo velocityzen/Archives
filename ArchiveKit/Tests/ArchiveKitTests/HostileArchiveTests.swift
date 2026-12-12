@@ -677,6 +677,24 @@ struct ProcessTests {
         return archive
     }
 
+    /// How much of the archive a helper says it has read is told as a share of the archive's
+    /// size, never past all of it; an alive message without it tells none.
+    @Test
+    func tellsHowMuchOfTheArchiveTheHelperRead() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("a.zip")
+        try Data(count: 1000).write(to: archive)
+        let helper = try helper(#"printf 'a\000a250\000a\000a1000\000a2000\000f\000'"#, in: sandbox)
+        let told = Mutex<[Double]>([])
+
+        let result = await ExtractionProcess.extract(
+            archive, as: .zip, into: sandbox.destination, helper: helper,
+            onProgress: { fraction in told.withLock { $0.append(fraction) } })
+
+        #expect(result.failure == nil)
+        #expect(told.withLock { $0 } == [0.25, 1, 1])
+    }
+
     /// Cancelling an extraction whose helper doesn't answer ends it within a second, cancelled.
     @Test
     func cancelsAHelperThatDoesNotAnswerWithinASecond() async throws {

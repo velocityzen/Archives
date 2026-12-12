@@ -91,19 +91,32 @@ struct ArchiveView: View {
     }
 
     private func currentItemView(_ item: ArchiveItem) -> some View {
-        VStack(spacing: 4) {
-            ProgressView()
-
+        VStack(spacing: 8) {
             Text("Extracting \(item.filename)")
                 .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.middle)
+
+            progressBar(item.progress)
+                .frame(maxWidth: 220)
 
             if let others = othersCaption {
                 Text(others)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+        .padding(.horizontal)
+    }
+
+    /// How much of an archive has been read, or a bar that moves until its helper says.
+    @ViewBuilder
+    private func progressBar(_ progress: Double?) -> some View {
+        if let progress {
+            ProgressView(value: progress)
+        } else {
+            ProgressView()
+                .progressViewStyle(.linear)
         }
     }
 
@@ -162,7 +175,13 @@ struct ArchiveView: View {
 
             Spacer()
 
-            statusLabel(for: item.status)
+            if item.status == .extracting {
+                progressBar(item.progress)
+                    .controlSize(.small)
+                    .frame(width: 80)
+            } else {
+                statusLabel(for: item.status)
+            }
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
@@ -175,8 +194,8 @@ struct ArchiveView: View {
                 Image(systemName: "clock")
                     .foregroundStyle(.secondary)
             case .extracting:
-                ProgressView()
-                    .scaleEffect(0.6)
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(.blue)
             case .success:
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
@@ -194,9 +213,7 @@ struct ArchiveView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             case .extracting:
-                Text("Extracting...")
-                    .font(.caption)
-                    .foregroundStyle(.blue)
+                EmptyView()
             case .success:
                 Text("Done")
                     .font(.caption)
@@ -221,7 +238,8 @@ struct ArchiveView: View {
     state.items = [
         ArchiveItem(
             url: URL(fileURLWithPath: "/Users/test/Downloads/archive.zip"),
-            status: .extracting
+            status: .extracting,
+            progress: 0.4
         )
     ]
     return ArchiveView(state: state)
@@ -232,11 +250,13 @@ struct ArchiveView: View {
     state.items = [
         ArchiveItem(
             url: URL(fileURLWithPath: "/Users/test/Downloads/photos.zip"),
-            status: .extracting
+            status: .extracting,
+            progress: 0.7
         ),
         ArchiveItem(
             url: URL(fileURLWithPath: "/Users/test/Downloads/documents.zip"),
-            status: .pending
+            status: .extracting,
+            progress: 0.2
         ),
         ArchiveItem(
             url: URL(fileURLWithPath: "/Users/test/Downloads/videos.zip"),

@@ -33,30 +33,67 @@ public enum Extractor {
     ///
     /// The work runs on a thread of its own, not on Swift's cooperative pool. `onEntry` is called
     /// there with each entry's path, relative to `destination`, before the entry is written.
-    /// Cancelling the calling task ends the extraction before the next entry or block of data,
-    /// with ``ArchiveError/cancelled``.
+    /// `onProgress` is called there too, at most every quarter second, with how much of
+    /// `source` has been read, from 0 to 1: how far the extraction has got. Cancelling the
+    /// calling task ends the extraction before the next entry or block of data, with
+    /// ``ArchiveError/cancelled``.
     public static func extract(
         _ source: URL,
         as format: ArchiveFormat,
         into destination: URL,
-        onEntry: @escaping @Sendable (String) -> Void = { _ in }
+        onEntry: @escaping @Sendable (String) -> Void = { _ in },
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> Result<Void, ArchiveError> {
         let cancellation = Cancellation()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let extraction = Extraction(
+                    var extraction = Extraction(
                         source: source.path,
                         format: format,
                         destination: destination.path,
                         onEntry: onEntry,
                         cancellation: cancellation
                     )
+                    if let onProgress {
+                        extraction.onProgress = Self.paced(
+                            onProgress, of: Self.size(of: source.path))
+                    }
                     continuation.resume(returning: extraction.run())
                 }
             }
         } onCancel: {
             cancellation.cancel()
+        }
+    }
+}
+
+extension Extractor {
+    /// The size of the file at `path`, or 0 when there's none, or it has none, as a FIFO.
+    static func size(of path: String) -> Int64 {
+        var status = stat()
+        return stat(path, &status) == 0 ? Int64(status.st_size) : 0
+    }
+
+    /// How much of a file of `size` bytes `read` of them are, from 0 to 1: none of a file with
+    /// no size.
+    static func fraction(_ read: Int64, of size: Int64) -> Double {
+        size > 0 ? min(1, max(0, Double(read) / Double(size))) : 0
+    }
+
+    /// Extraction's onProgress for `onProgress`, told how much of a file of `size` bytes has
+    /// been read at the first call and then at most every quarter second, as a helper tells it.
+    private static func paced(_ onProgress: @escaping @Sendable (Double) -> Void, of size: Int64)
+        -> (Int64) -> Void
+    {
+        var told: ContinuousClock.Instant?
+        return { read in
+            let now = ContinuousClock.now
+            guard told.map({ now - $0 >= .milliseconds(250) }) ?? true else {
+                return
+            }
+            told = now
+            onProgress(fraction(read, of: size))
         }
     }
 }
@@ -84,9 +121,13 @@ struct Extraction {
     let destination: String
     let onEntry: @Sendable (String) -> Void
     let cancellation: Cancellation
-    /// Called between entries and blocks of data: what a process extracting tells the app
-    /// it's alive by.
-    var onProgress: () -> Void = {}
+    /// Called between entries and blocks of data with how many bytes of the archive's file
+    /// have been read: what a process extracting tells the app it's alive, and how far it's
+    /// got, by.
+    var onProgress: (_ read: Int64) -> Void = { _ in }
+    /// Called between the items Finish finishes, once the archive is read: what a process
+    /// extracting tells the app it's alive by then.
+    var onFinishing: () -> Void = {}
 
     func run() -> Result<Void, ArchiveError> {
         Self.started.add(1, ordering: .relaxed)
@@ -104,10 +145,18 @@ struct Extraction {
                     // Finished either way: a failure leaves what was extracted before it.
                     let finished = Finish.apply(
                         quarantine: quarantine, folders: folders, to: extracted, quarantinedFiles: quarantined,
-                        under: root, onProgress: onProgress)
+                        under: root, onProgress: onFinishing)
                     return copied.flatMap { finished }
                 }
         }
+    }
+
+    /// Tells `onProgress` how much of the archive's file `reader` has read: none until it has
+    /// read a block of an entry's data, as `hasData` says. A format with its index at its end,
+    /// as 7-Zip, reads it with the first header, and is at the end of the file until it reads
+    /// the first entry's data.
+    private func progress(_ reader: OpaquePointer, hasData: Bool) {
+        onProgress(hasData ? archive_filter_bytes(reader, -1) : 0)
     }
 
     /// The destination's real path. libarchive refuses to write through any symlink on the
@@ -147,6 +196,8 @@ struct Extraction {
             let (reader, writer) = handles
             // Made at the first hard link, and kept for the rest.
             var hardlinks: Hardlink?
+            // Whether a block of an entry's data has been read: see progress(_:hasData:).
+            var hasData = false
 
             func extract(_ entry: OpaquePointer) -> Result<Void, ArchiveError> {
                 guard archive_entry_is_encrypted(entry) == 0 else {
@@ -168,15 +219,20 @@ struct Extraction {
                         if let target = placed.hardlink {
                             let linking = hardlinks ?? Hardlink(root: root, umask: umask)
                             hardlinks = linking
-                            return link(entry, from: reader, at: relative, to: target, with: linking)
+                            return link(
+                                entry, from: reader, at: relative, to: target, with: linking,
+                                hasData: &hasData)
                         }
-                        return write(entry, from: reader, to: writer, path: relative, quarantine: quarantine)
-                            .map { quarantinedHere in
-                                if quarantinedHere {
-                                    extracted.remove(relative)
-                                    quarantined.insert(relative)
-                                }
+                        return write(
+                            entry, from: reader, to: writer, path: relative, quarantine: quarantine,
+                            hasData: &hasData
+                        )
+                        .map { quarantinedHere in
+                            if quarantinedHere {
+                                extracted.remove(relative)
+                                quarantined.insert(relative)
                             }
+                        }
                     }
             }
 
@@ -186,7 +242,7 @@ struct Extraction {
                 guard !cancellation.isCancelled else {
                     return .failure(.cancelled)
                 }
-                onProgress()
+                progress(reader, hasData: hasData)
                 let status = archive_read_next_header(reader, &entry)
                 if status == ARCHIVE_EOF {
                     break
@@ -301,7 +357,8 @@ struct Extraction {
         from reader: OpaquePointer,
         at path: String,
         to target: String,
-        with hardlinks: Hardlink
+        with hardlinks: Hardlink,
+        hasData: inout Bool
     ) -> Result<Void, ArchiveError> {
         let carriesData = archive_entry_size_is_set(entry) != 0 && archive_entry_size(entry) > 0
         return hardlinks.make(path, to: target, opening: carriesData)
@@ -310,16 +367,19 @@ struct Extraction {
                     return .success(())
                 }
                 defer { close(file) }
-                return copyData(from: reader, into: file, size: archive_entry_size(entry), path: path)
-                    .flatMap { Hardlink.finish(file, as: entry, for: path) }
+                return copyData(
+                    from: reader, into: file, size: archive_entry_size(entry), path: path,
+                    hasData: &hasData
+                )
+                .flatMap { Hardlink.finish(file, as: entry, for: path) }
             }
     }
 
     /// Writes the entry's data from `reader` into `file`, at the offsets it's read at, and makes
     /// the file `size` long, as a sparse file ending in a hole is.
-    private func copyData(from reader: OpaquePointer, into file: Int32, size: Int64, path: String)
-        -> Result<Void, ArchiveError>
-    {
+    private func copyData(
+        from reader: OpaquePointer, into file: Int32, size: Int64, path: String, hasData: inout Bool
+    ) -> Result<Void, ArchiveError> {
         var buffer: UnsafeRawPointer?
         var count = 0
         var offset: Int64 = 0
@@ -327,7 +387,7 @@ struct Extraction {
             guard !cancellation.isCancelled else {
                 return .failure(.cancelled)
             }
-            onProgress()
+            progress(reader, hasData: hasData)
             let status = archive_read_data_block(reader, &buffer, &count, &offset)
             if status == ARCHIVE_EOF {
                 break
@@ -335,6 +395,7 @@ struct Extraction {
             guard LibArchive.readData(status) else {
                 return .failure(LibArchive.readFailure(reader))
             }
+            hasData = true
             var written = 0
             while written < count, let buffer {
                 let wrote = pwrite(file, buffer + written, count - written, off_t(offset) + off_t(written))
@@ -363,7 +424,8 @@ struct Extraction {
         from reader: OpaquePointer,
         to writer: OpaquePointer,
         path: String,
-        quarantine: [UInt8]?
+        quarantine: [UInt8]?,
+        hasData: inout Bool
     ) -> Result<Bool, ArchiveError> {
         archive_entry_xattr_clear(entry)
         var metadataSize = 0
@@ -390,7 +452,7 @@ struct Extraction {
             guard !cancellation.isCancelled else {
                 return .failure(.cancelled)
             }
-            onProgress()
+            progress(reader, hasData: hasData)
             let status = archive_read_data_block(reader, &buffer, &size, &offset)
             if status == ARCHIVE_EOF {
                 break
@@ -398,6 +460,7 @@ struct Extraction {
             guard LibArchive.readData(status) else {
                 return .failure(LibArchive.readFailure(reader))
             }
+            hasData = true
             guard archive_write_data_block(writer, buffer, size, offset) >= ARCHIVE_WARN else {
                 return .failure(LibArchive.writeFailure(writer, path: path))
             }

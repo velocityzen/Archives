@@ -10,12 +10,14 @@ import Foundation
 /// file, such as a .gz, is a single file. An extraction that fails keeps what it extracted, and
 /// its folder goes when it's empty. With `deleteAfterExtraction`, the archive is moved to
 /// the Trash once it's extracted, so it can be put back; when it can't be, it's kept, and the
-/// extraction fails with ``ExtractionError/notTrashed(_:)``.
+/// extraction fails with ``ExtractionError/notTrashed(_:)``. `onProgress` is told how much of the
+/// archive has been read, from 0 to 1, at most every quarter second.
 @concurrent
 nonisolated func extractArchive(
     at url: URL,
     deleteAfterExtraction: Bool,
-    folderForSingleFile: Bool = false
+    folderForSingleFile: Bool = false,
+    onProgress: (@Sendable (Double) -> Void)? = nil
 ) async -> Result<URL, ExtractionError> {
     await ArchiveRegistry.format(for: url)
         .flatMap { format in
@@ -24,13 +26,15 @@ nonisolated func extractArchive(
                 .map { (format, $0) }
         }
         .flatMapAsync { format, destination in
-            await ExtractionProcess.extract(url, as: format, into: destination, helper: helper)
-                .mapError(ExtractionError.archive)
-                // A failure that extracted nothing, as an encrypted or unreadable archive's,
-                // leaves nothing: rmdir removes the folder only when it's empty, so what a
-                // failure extracted stays.
-                .tapError { _ in rmdir(destination.path) }
-                .map { destination }
+            await ExtractionProcess.extract(
+                url, as: format, into: destination, helper: helper, onProgress: onProgress
+            )
+            .mapError(ExtractionError.archive)
+            // A failure that extracted nothing, as an encrypted or unreadable archive's,
+            // leaves nothing: rmdir removes the folder only when it's empty, so what a
+            // failure extracted stays.
+            .tapError { _ in rmdir(destination.path) }
+            .map { destination }
         }
         .flatMap { folder in
             settle(folder, folderForSingleFile: folderForSingleFile)

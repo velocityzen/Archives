@@ -24,10 +24,14 @@ enum TestExtractor {
         _ source: URL,
         as format: ArchiveFormat,
         into destination: URL,
-        onEntry: @escaping @Sendable (String) -> Void = { _ in }
+        onEntry: @escaping @Sendable (String) -> Void = { _ in },
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> Result<Void, ArchiveError> {
         inHelper
-            ? await ExtractionProcess.extract(source, as: format, into: destination, helper: helper, onEntry: onEntry)
-            : await Extractor.extract(source, as: format, into: destination, onEntry: onEntry)
+            ? await ExtractionProcess.extract(
+                source, as: format, into: destination, helper: helper, onEntry: onEntry,
+                onProgress: onProgress)
+            : await Extractor.extract(
+                source, as: format, into: destination, onEntry: onEntry, onProgress: onProgress)
     }
 }

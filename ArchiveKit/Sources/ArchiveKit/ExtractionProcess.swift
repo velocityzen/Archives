@@ -11,8 +11,9 @@ import Synchronization
 /// process, and its umask is no one else's.
 ///
 /// The helper is an executable that calls ``serve(_:)`` with its arguments before anything
-/// else: an app can be its own helper. ``extract(_:as:into:helper:stalledAfter:onEntry:)``
-/// starts it, and it tells the app what it extracts as it goes, on its standard output.
+/// else: an app can be its own helper.
+/// ``extract(_:as:into:helper:stalledAfter:onEntry:onProgress:)`` starts it, and it tells the
+/// app what it extracts as it goes, on its standard output.
 public enum ExtractionProcess {
     /// The argument a helper is started with, before the archive, its format and the folder.
     public static let argument = "--archivekit-extract"
@@ -23,8 +24,9 @@ public enum ExtractionProcess {
     enum Message: Equatable {
         /// An entry, by its path, about to be written: "e" and the path's UTF-8.
         case entry(String)
-        /// Still extracting, told at most every quarter second: "a".
-        case alive
+        /// Still extracting, told at most every quarter second: "a", and while the archive's
+        /// file is read, how many bytes of it have been, in decimal.
+        case alive(read: Int64?)
         /// Done, with the failure, or `nil` when it succeeded: "f", or "x" and the failure as
         /// JSON.
         case finished(ArchiveError?)
@@ -35,7 +37,8 @@ public enum ExtractionProcess {
         var encoded: [UInt8] {
             switch self {
                 case .entry(let path): [UInt8(ascii: "e")] + Array(path.utf8) + [Self.end]
-                case .alive: [UInt8(ascii: "a"), Self.end]
+                case .alive(let read):
+                    [UInt8(ascii: "a")] + Array((read.map(String.init) ?? "").utf8) + [Self.end]
                 case .finished(nil): [UInt8(ascii: "f"), Self.end]
                 case .finished(let failure?):
                     [UInt8(ascii: "x")] + ((try? JSONEncoder().encode(failure)).map(Array.init) ?? []) + [Self.end]
@@ -50,7 +53,11 @@ public enum ExtractionProcess {
             let carried = bytes.dropFirst()
             switch kind {
                 case UInt8(ascii: "e"): return .entry(String(decoding: carried, as: UTF8.self))
-                case UInt8(ascii: "a"): return carried.isEmpty ? .alive : nil
+                case UInt8(ascii: "a"):
+                    guard !carried.isEmpty else {
+                        return .alive(read: nil)
+                    }
+                    return Int64(String(decoding: carried, as: UTF8.self)).map { .alive(read: $0) }
                 case UInt8(ascii: "f"): return carried.isEmpty ? .finished(nil) : nil
                 case UInt8(ascii: "x"):
                     return (try? JSONDecoder().decode(ArchiveError.self, from: Data(carried))).map { .finished($0) }
@@ -119,7 +126,8 @@ public enum ExtractionProcess {
             destination: arguments[4],
             onEntry: { output.send(entry: $0) },
             cancellation: cancellation,
-            onProgress: { output.alive() }
+            onProgress: { output.alive(read: $0) },
+            onFinishing: { output.alive(read: nil) }
         )
         switch extraction.run() {
             case .success: output.send(.finished(nil))
@@ -191,7 +199,8 @@ public enum ExtractionProcess {
             }
         }
 
-        func alive() {
+        /// Says it's alive, and how much of the archive has been `read`, if it's due.
+        func alive(read: Int64?) {
             let now = ContinuousClock.now
             let due = lastAlive.withLock { last in
                 guard now - last >= .milliseconds(250) else { return false }
@@ -199,7 +208,7 @@ public enum ExtractionProcess {
                 return true
             }
             if due {
-                send(.alive)
+                send(.alive(read: read))
             }
         }
     }
@@ -207,21 +216,24 @@ public enum ExtractionProcess {
     // MARK: - The app
 
     /// Extracts `source`, a file of `format`, into `destination`, a folder that exists, in a new
-    /// process running `helper`, as ``Extractor/extract(_:as:into:onEntry:)`` extracts it.
+    /// process running `helper`, as ``Extractor/extract(_:as:into:onEntry:onProgress:)``
+    /// extracts it.
     ///
     /// `onEntry` is called with each entry's path as the helper tells it, before or while the
-    /// entry is written. Cancelling the calling task asks the helper to stop, and ends it if it
-    /// hasn't within half a second; so does hearing nothing from it for `stalledAfter`, with
-    /// ``ArchiveError/stalled``. An extraction that's ended keeps what it wrote, and when
-    /// `source` is quarantined, what it was told of gets the quarantine, but folders don't get
-    /// their entries' modes and times.
+    /// entry is written, and `onProgress` with how much of `source` it has read, from 0 to 1, as
+    /// it says it's alive, at most every quarter second. Cancelling the calling task asks the
+    /// helper to stop, and ends it if it hasn't within half a second; so does hearing nothing
+    /// from it for `stalledAfter`, with ``ArchiveError/stalled``. An extraction that's ended
+    /// keeps what it wrote, and when `source` is quarantined, what it was told of gets the
+    /// quarantine, but folders don't get their entries' modes and times.
     public static func extract(
         _ source: URL,
         as format: ArchiveFormat,
         into destination: URL,
         helper: URL,
         stalledAfter: Duration = .seconds(30),
-        onEntry: @escaping @Sendable (String) -> Void = { _ in }
+        onEntry: @escaping @Sendable (String) -> Void = { _ in },
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> Result<Void, ArchiveError> {
         let cancellation = Cancellation()
         return await withTaskCancellationHandler {
@@ -234,6 +246,7 @@ public enum ExtractionProcess {
                         helper: helper.path,
                         stalledAfter: stalledAfter,
                         onEntry: onEntry,
+                        onProgress: onProgress,
                         cancellation: cancellation
                     )
                     continuation.resume(returning: run.run())
@@ -253,6 +266,7 @@ public enum ExtractionProcess {
         let helper: String
         let stalledAfter: Duration
         let onEntry: @Sendable (String) -> Void
+        let onProgress: (@Sendable (Double) -> Void)?
         let cancellation: Cancellation
 
         /// Why the helper was ended.
@@ -298,6 +312,7 @@ public enum ExtractionProcess {
                 _ = write(request, &go, 1)
             }
 
+            let size = Extractor.size(of: source)
             var entries = Set<String>()
             var finished: ArchiveError??
             var ending: Ending?
@@ -322,9 +337,11 @@ public enum ExtractionProcess {
                                 case .entry(let path):
                                     entries.insert(path)
                                     onEntry(path)
+                                case .alive(let read?):
+                                    onProgress?(Extractor.fraction(read, of: size))
                                 case .finished(let failure):
                                     finished = .some(failure)
-                                case .alive, nil:
+                                case .alive(nil), nil:
                                     break
                             }
                         }

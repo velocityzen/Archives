@@ -27,10 +27,12 @@ struct MessageProperties {
     ])
 
     /// Any message: an entry at any path, with newlines, control characters and names that
-    /// aren't ASCII in it; alive; or finished, with a failure or without.
+    /// aren't ASCII in it; alive, with how much was read or without; or finished, with a failure
+    /// or without.
     static let message: Gen<Message> = .oneOf(
         Names.path(of: .oneOf(Names.any, awkward)).map { .entry($0.joined(separator: "/")) },
-        .just(.alive),
+        .just(.alive(read: nil)),
+        Gen.int(in: 0...Int.max).map { .alive(read: Int64($0)) },
         .just(.finished(nil)),
         failure.map { .finished($0) }
     )

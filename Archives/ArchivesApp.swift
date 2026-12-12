@@ -37,7 +37,7 @@ struct ArchivesApp: App {
         }
 
         Settings {
-            SettingsView()
+            SettingsView(isOpen: $state.isSettingsOpen)
         }
     }
 }

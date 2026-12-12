@@ -51,6 +51,9 @@ class ArchivesState {
     /// Called once every extraction has stopped, when the queue was stopped: nothing more starts.
     @ObservationIgnored private var stopped: (@MainActor () -> Void)?
     @ObservationIgnored private var isStopping = false
+    /// Whether Settings is open, where "Quit app" may be turned off: the app doesn't quit after
+    /// its extractions while it is. Settings tells it as it opens and closes.
+    @ObservationIgnored var isSettingsOpen = false
 
     /// A queue that reads its settings from `store`, the app's by default, extracts up to
     /// `limit` archives at once, and extracts each with `extract`. With "Quit app" on, it calls
@@ -221,17 +224,11 @@ class ArchivesState {
         items[index].progress = max(items[index].progress ?? 0, fraction)
     }
 
-    private var isSettingsWindowOpen: Bool {
-        NSApplication.shared.windows.contains {
-            $0.identifier?.rawValue == "com_apple_SwiftUI_Settings_window"
-        }
-    }
-
     /// Whether the app quits once its extractions are done: they all succeeded, and Settings,
     /// where "Quit app" may be turned off, isn't open.
     private var shouldQuit: Bool {
         quitAfterExtraction && extracting == 0 && hasCompleted && !hasErrors
-            && !isSettingsWindowOpen
+            && !isSettingsOpen
     }
 
     /// Quits the app after a wait, which an archive queued meanwhile cancels, if it still should.

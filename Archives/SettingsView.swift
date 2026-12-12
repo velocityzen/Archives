@@ -1,6 +1,8 @@
 import SwiftUI
 
+/// Settings, which sets `isOpen` while it's open.
 struct SettingsView: View {
+    @Binding var isOpen: Bool
     @AppStorage(Preferences.deleteAfterExtraction) private var deleteAfterExtraction: Bool
     @AppStorage(Preferences.quitAfterExtraction) private var quitAfterExtraction: Bool
     @AppStorage(Preferences.folderForSingleFile) private var folderForSingleFile: Bool
@@ -22,9 +24,11 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 400)
+        .onAppear { isOpen = true }
+        .onDisappear { isOpen = false }
     }
 }
 
 #Preview {
-    SettingsView()
+    SettingsView(isOpen: .constant(true))
 }

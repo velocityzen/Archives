@@ -653,6 +653,33 @@ struct QueueTests {
         #expect(quits.withLock { $0 } == 1)
     }
 
+    /// With "Quit app" on, the app doesn't quit after its extractions while Settings is open,
+    /// where "Quit app" may be turned off, and does after the next with Settings closed.
+    @Test
+    func doesNotQuitWhileSettingsIsOpen() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try Self.store(in: folder)
+        store.set(true, forKey: Preferences.quitAfterExtraction.key)
+        let quits = Mutex(0)
+        let quitDelay = Duration.milliseconds(100)
+        let state = ArchivesState(
+            store: store, quitDelay: quitDelay, terminate: { quits.withLock { $0 += 1 } },
+            extract: { url, _, _, _ in .success(url.deletingPathExtension()) })
+
+        state.isSettingsOpen = true
+        state.enqueue(folder.appending(path: "first.zip"))
+        try await Self.wait { state.hasCompleted }
+        try await Task.sleep(for: quitDelay + .milliseconds(300))
+        #expect(quits.withLock { $0 } == 0)
+
+        state.isSettingsOpen = false
+        state.enqueue(folder.appending(path: "second.zip"))
+        try await Self.wait { quits.withLock { $0 } > 0 }
+    }
+
     /// Stopping, as the app quits, cancels what's extracting, starts nothing more, and says it's
     /// done once every extraction has ended.
     @Test

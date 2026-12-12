@@ -771,6 +771,76 @@ struct ProcessTests {
         #expect(result.failure == nil)
     }
 
+    /// A helper that says it's finished and doesn't end is ended once it has said nothing for
+    /// `stalledAfter`, and the extraction is what it said.
+    @Test
+    func endsAHelperThatDoesNotEndOnceFinished() async throws {
+        let sandbox = Sandbox()
+        let archive = try archive(in: sandbox)
+        let helper = try helper(#"printf 'f\000'; exec /bin/sleep 60"#, in: sandbox)
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        let result = await ExtractionProcess.extract(
+            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1))
+
+        #expect(result.failure == nil)
+        // Well short of the minute the helper would sleep, with room for a busy runner.
+        let took = clock.now - started
+        #expect(took < .seconds(15), "Took \(took)")
+    }
+
+    /// Cancelling an extraction whose helper has said it's finished and doesn't end ends it,
+    /// cancelled, without waiting for it to stall.
+    @Test
+    func cancelsAHelperThatDoesNotEndOnceFinished() async throws {
+        let sandbox = Sandbox()
+        let archive = try archive(in: sandbox)
+        // The entry after "f" tells the test the app has read "f".
+        let helper = try helper(#"printf 'f\000ex\000'; exec /bin/sleep 60"#, in: sandbox)
+        let (told, tell) = AsyncStream<Void>.makeStream()
+        let destination = sandbox.destination
+        let task = Task {
+            await ExtractionProcess.extract(
+                archive, as: .zip, into: destination, helper: helper, onEntry: { _ in tell.yield() })
+        }
+        for await _ in told { break }
+
+        let clock = ContinuousClock()
+        let cancelled = clock.now
+        task.cancel()
+        let result = await task.value
+
+        #expect(result.failure == .cancelled)
+        // Well short of the 30 seconds it would wait to find it stalled.
+        let took = clock.now - cancelled
+        #expect(took < .seconds(10), "Took \(took)")
+    }
+
+    /// The extraction ends once its helper has, though a process the helper started keeps its
+    /// pipe open.
+    @Test
+    func endsOnceTheHelperHasThoughItsPipeIsHeld() async throws {
+        let sandbox = Sandbox()
+        let archive = try archive(in: sandbox)
+        // The sleep holds the helper's standard output after the helper ends, and says where it
+        // is, so the test can end it.
+        let helper = try helper(#"/bin/sleep 60 & echo $! > "$4-sleeper"; printf 'f\000'"#, in: sandbox)
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        let result = await ExtractionProcess.extract(archive, as: .zip, into: sandbox.destination, helper: helper)
+
+        let took = clock.now - started
+        let sleeper = try String(contentsOfFile: sandbox.destination.path + "-sleeper", encoding: .utf8)
+        if let pid = pid_t(sleeper.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            kill(pid, SIGKILL)
+        }
+        #expect(result.failure == nil)
+        // Well short of the minute the sleep holds the pipe, with room for a busy runner.
+        #expect(took < .seconds(15), "Took \(took)")
+    }
+
     /// A helper that ends without saying how the extraction went fails it, saying so.
     @Test
     func failsWhenTheHelperEndsUnexpectedly() async throws {

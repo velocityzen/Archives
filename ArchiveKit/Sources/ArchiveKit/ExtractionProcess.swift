@@ -238,9 +238,11 @@ public enum ExtractionProcess {
     /// entry is written, and `onProgress` with how much of `source` it has read, from 0 to 1, as
     /// it says it's alive, at most every quarter second. Cancelling the calling task asks the
     /// helper to stop, and ends it if it hasn't within half a second; so does hearing nothing
-    /// from it for `stalledAfter`, with ``ArchiveError/stalled``. An extraction that's ended
-    /// keeps what it wrote, and when `source` is quarantined, what it was told of gets the
-    /// quarantine, but folders don't get their entries' modes and times.
+    /// from it for `stalledAfter`, with ``ArchiveError/stalled``. A helper that has said it's
+    /// finished and doesn't end is ended the same way, and the extraction is what it said, or
+    /// cancelled. An extraction that's ended keeps what it wrote, and when `source` is
+    /// quarantined, what it was told of gets the quarantine, but folders don't get their entries'
+    /// modes and times.
     public static func extract(
         _ source: URL,
         as format: ArchiveFormat,
@@ -333,12 +335,16 @@ public enum ExtractionProcess {
             var ending: Ending?
             var lastHeard = ContinuousClock.now
             var cancelledAt: ContinuousClock.Instant?
+            // How the helper ended, once it has, which the pipe ending may not tell: a process it
+            // started can hold it open.
+            var exited: Int32?
             var reader = Reader()
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
 
             while true {
                 var readable = pollfd(fd: output[0], events: Int16(POLLIN), revents: 0)
-                let ready = poll(&readable, 1, 100)
+                // Once it has ended, only what it wrote before is left to read.
+                let ready = poll(&readable, 1, exited == nil ? 100 : 0)
                 let now = ContinuousClock.now
                 if ready > 0 {
                     let count = read(output[0], &buffer, buffer.count)
@@ -363,6 +369,18 @@ public enum ExtractionProcess {
                     }
                 }
 
+                if ready == 0 {
+                    if exited != nil {
+                        break
+                    }
+                    var status: Int32 = 0
+                    if waitpid(process, &status, WNOHANG) == process {
+                        // What it wrote after the poll is read before the loop ends.
+                        exited = status
+                        continue
+                    }
+                }
+
                 if cancellation.isCancelled, cancelledAt == nil {
                     cancelledAt = now
                     if request >= 0 {
@@ -370,7 +388,9 @@ public enum ExtractionProcess {
                         request = -1
                     }
                 }
-                if ending == nil, finished == nil {
+                // Even once it has said it's finished, as it may not end then; never once it has
+                // ended, as its pid may be another process's by then.
+                if ending == nil, exited == nil {
                     if let cancelledAt, now - cancelledAt >= .milliseconds(500) {
                         ending = .cancelled
                         kill(process, SIGKILL)
@@ -384,7 +404,7 @@ public enum ExtractionProcess {
                 close(request)
             }
             close(output[0])
-            let status = wait(for: process)
+            let status = exited ?? wait(for: process)
 
             if let finished {
                 // Cancelled before it said it was done: cancelled, as the task asked.

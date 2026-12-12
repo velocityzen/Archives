@@ -95,7 +95,7 @@ class ArchivesState {
         extracting > 0 || items.contains { $0.status == .pending }
     }
 
-    var hasMutliple: Bool {
+    var hasMultiple: Bool {
         items.count > 1
     }
 

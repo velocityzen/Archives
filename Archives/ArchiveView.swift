@@ -49,8 +49,8 @@ struct ArchiveView: View {
         .padding(32)
     }
 
-    private var headerHight: CGFloat {
-        state.hasMutliple ? 100 : .infinity
+    private var headerHeight: CGFloat {
+        state.hasMultiple ? 100 : .infinity
     }
 
     private var queueView: some View {
@@ -71,9 +71,9 @@ struct ArchiveView: View {
 
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: headerHight)
+            .frame(maxWidth: .infinity, maxHeight: headerHeight)
 
-            if state.hasMutliple {
+            if state.hasMultiple {
                 Divider()
 
                 ScrollView {
@@ -122,7 +122,7 @@ struct ArchiveView: View {
 
     /// The only archive, when it failed, and its error.
     private var onlyFailure: (item: ArchiveItem, message: String)? {
-        guard !state.hasMutliple, let item = state.items.first,
+        guard !state.hasMultiple, let item = state.items.first,
             case .error(let message) = item.status
         else {
             return nil

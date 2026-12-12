@@ -1,10 +1,23 @@
 import SwiftUI
 
 struct ArchiveView: View {
+    /// The most rows of the queue that show at once: more scroll.
+    static let maxVisibleRows = 20
+    /// The height of the header above the queue's list: what's extracting, or that all is done.
+    static let headerHeight: CGFloat = 100
+    /// The height of the window's title bar, which the view reaches under.
+    static let titleBarHeight: CGFloat = 32
+
     var state: ArchivesState
     var updates: Updates
+    /// Told the height the queue takes below the title bar, as it changes: the window takes it.
+    var onQueueHeight: (CGFloat) -> Void = { _ in }
     @State private var isTargeted = false
     @State private var picker = ArchivePicker()
+    /// The height of a row of the list with its divider, measured: they're all as high.
+    @State private var rowHeight: CGFloat = 0
+    /// The row measured for `rowHeight`, which never shows.
+    private static let sampleItem = ArchiveItem(url: URL(fileURLWithPath: "/archive.zip"), status: .pending)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -13,10 +26,15 @@ struct ArchiveView: View {
                     idleView
                 } else {
                     queueView
-                        .safeAreaPadding(.top, 32)
+                        .safeAreaPadding(.top, Self.titleBarHeight)
+                        .onChange(of: queueHeight, initial: true) { _, height in
+                            onQueueHeight(height)
+                        }
                 }
             }
-            .frame(minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height)
+            .frame(
+                minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height,
+                idealHeight: idealHeight)
 
             if let offer = updates.offer {
                 UpdateBar(offer: offer, update: updates.update, later: updates.later)
@@ -71,8 +89,27 @@ struct ArchiveView: View {
         }
     }
 
-    private var headerHeight: CGFloat {
-        state.hasMultiple ? 100 : .infinity
+    /// The height the queue takes below the title bar: the header's, and the list's below it.
+    private var queueHeight: CGFloat {
+        guard state.hasMultiple else { return MainWindow.minimumSize.height }
+        return Self.headerHeight + Self.listHeight(rows: listedItems.count, rowHeight: rowHeight)
+    }
+
+    /// The height the view takes where it isn't given one, as in previews: the window's as it
+    /// first opens, or the queue's, below the title bar.
+    private var idealHeight: CGFloat {
+        state.items.isEmpty ? MainWindow.emptySize.height : Self.titleBarHeight + queueHeight
+    }
+
+    /// The archives listed below the header: all but the one it shows extracting, last first.
+    private var listedItems: [ArchiveItem] {
+        state.items.filter { $0.id != state.currentItem?.id }.reversed()
+    }
+
+    /// The height of the list's rows that show, `rowHeight` high: all of them, up to
+    /// `maxVisibleRows`.
+    static func listHeight(rows: Int, rowHeight: CGFloat) -> CGFloat {
+        CGFloat(min(rows, maxVisibleRows)) * rowHeight
     }
 
     private var queueView: some View {
@@ -93,19 +130,38 @@ struct ArchiveView: View {
 
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: headerHeight)
+            .frame(maxWidth: .infinity, maxHeight: state.hasMultiple ? Self.headerHeight : .infinity)
+            // Its full height, before the list takes what's left.
+            .layoutPriority(1)
 
             if state.hasMultiple {
-                Divider()
-
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(state.items.filter { $0.id != state.currentItem?.id }.reversed()) {
-                            item in
+                        ForEach(listedItems) { item in
                             queueItemRow(item)
                             Divider()
                         }
                     }
+                }
+                // A row, measured whether or not there's room for any, as when archives are first
+                // queued: the lazy stack lays out only the rows that show, and guesses at the rest.
+                .background(alignment: .top) {
+                    VStack(spacing: 0) {
+                        queueItemRow(Self.sampleItem)
+                        Divider()
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { height in
+                        rowHeight = height
+                    }
+                }
+                // Over the list's top, so the queue is as tall as the header and the rows.
+                .overlay(alignment: .top) {
+                    Divider()
                 }
                 .scrollEdgeEffectStyle(.soft, for: .all)
             }
@@ -253,6 +309,7 @@ struct ArchiveView: View {
 
 #Preview("Empty State") {
     ArchiveView(state: ArchivesState(), updates: Updates(starting: false))
+        .inMainWindow()
 }
 
 #Preview("Single Item Extracting") {
@@ -265,6 +322,7 @@ struct ArchiveView: View {
         )
     ]
     return ArchiveView(state: state, updates: Updates(starting: false))
+        .inMainWindow()
 }
 
 #Preview("Multiple Items in Queue") {
@@ -290,6 +348,7 @@ struct ArchiveView: View {
         ),
     ]
     return ArchiveView(state: state, updates: Updates(starting: false))
+        .inMainWindow()
 }
 
 #Preview("All Completed Successfully") {
@@ -309,6 +368,7 @@ struct ArchiveView: View {
         ),
     ]
     return ArchiveView(state: state, updates: Updates(starting: false))
+        .inMainWindow()
 }
 
 #Preview("With Errors") {
@@ -328,6 +388,7 @@ struct ArchiveView: View {
         ),
     ]
     return ArchiveView(state: state, updates: Updates(starting: false))
+        .inMainWindow()
 }
 
 #Preview("Single Item Failed") {
@@ -339,6 +400,7 @@ struct ArchiveView: View {
         )
     ]
     return ArchiveView(state: state, updates: Updates(starting: false))
+        .inMainWindow()
 }
 
 #Preview("Long Filename") {
@@ -353,14 +415,17 @@ struct ArchiveView: View {
         )
     ]
     return ArchiveView(state: state, updates: Updates(starting: false))
+        .inMainWindow()
 }
 
 #Preview("Update Ready") {
     ArchiveView(state: ArchivesState(), updates: .offering(.ready(version: "0.2.0")))
+        .inMainWindow()
 }
 
 #Preview("Update Available") {
     ArchiveView(state: ArchivesState(), updates: .offering(.available(version: "0.2.0")))
+        .inMainWindow()
 }
 
 #Preview("Update Ready While Extracting") {
@@ -373,6 +438,7 @@ struct ArchiveView: View {
         )
     ]
     return ArchiveView(state: state, updates: .offering(.ready(version: "0.2.0")))
+        .inMainWindow()
 }
 
 #Preview("Update Ready After Extracting") {
@@ -388,6 +454,7 @@ struct ArchiveView: View {
         ),
     ]
     return ArchiveView(state: state, updates: .offering(.ready(version: "0.2.0")))
+        .inMainWindow()
 }
 
 #Preview("Update Available With Errors") {
@@ -399,6 +466,7 @@ struct ArchiveView: View {
         )
     ]
     return ArchiveView(state: state, updates: .offering(.available(version: "0.2.0")))
+        .inMainWindow()
 }
 
 #Preview("Large Queue") {
@@ -410,13 +478,22 @@ struct ArchiveView: View {
                 status: .extracting
             )
         ]
-        + (1...10).map { i in
+        + (1...30).map { i in
             ArchiveItem(
                 url: URL(fileURLWithPath: "/Users/test/Downloads/file\(i).zip"),
                 status: .pending
             )
         }
     return ArchiveView(state: state, updates: Updates(starting: false))
+        .inMainWindow()
+}
+
+extension View {
+    /// The view at the main window's width, as tall as it takes, as the window shows it.
+    fileprivate func inMainWindow() -> some View {
+        frame(width: MainWindow.minimumSize.width)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 extension Updates {

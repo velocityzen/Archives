@@ -1021,6 +1021,80 @@ struct MainWindowTests {
         #expect(Self.saved(store) == smallest)
     }
 
+    /// As archives extract, the window is as tall as the queue, its top where it is, and no
+    /// shorter than its minimum.
+    @Test
+    func fitsTheWindowToTheQueue() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: false)
+        let queued = window.frame
+
+        placement.setQueue(height: 300)
+        #expect(window.contentLayoutRect.height == 300)
+        #expect(window.frame.maxY == queued.maxY)
+        #expect(window.frame.width == queued.width)
+
+        placement.setUpdateBar(height: UpdateBar.height)
+        #expect(window.contentLayoutRect.height == 300 + UpdateBar.height)
+        #expect(window.frame.maxY == queued.maxY)
+
+        placement.setUpdateBar(height: 0)
+        placement.setQueue(height: 50)
+        #expect(window.frame == queued)
+        #expect(Self.saved(store) == nil)
+    }
+
+    /// Archives queued put the window at the top right as tall as the queue already is.
+    @Test
+    func showsTheQueueAsTallAsItIs() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+        let left = CGRect(x: 120, y: 140, width: 320, height: 280)
+        window.setFrame(left, display: false)
+        Self.settle()
+
+        // Empty, the window stays where its user left it.
+        placement.setQueue(height: 300)
+        #expect(window.frame == left)
+
+        placement.showQueue()
+        let corner = Self.topRight(of: window)
+        #expect(window.contentLayoutRect.height == 300)
+        #expect(window.frame.maxX == corner.maxX)
+        #expect(window.frame.maxY == corner.maxY)
+        #expect(Self.saved(store) == left)
+    }
+
+    /// A queue taller than the screen takes the screen's height, `margin` from its top and
+    /// bottom, and the list scrolls.
+    @Test
+    func fitsTheWindowToTheQueueNoTallerThanItsScreen() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: false)
+
+        placement.setQueue(height: 10_000)
+        let screen = (window.screen ?? NSScreen.main!).visibleFrame
+        #expect(window.frame.height == screen.height - 2 * MainWindow.margin)
+        #expect(window.frame.minY == screen.minY + MainWindow.margin)
+        #expect(window.frame.maxY == screen.maxY - MainWindow.margin)
+    }
+
+    @Test
+    func capsAHeightAtTheScreen() {
+        #expect(MainWindow.capped(500, minimum: 132, to: Self.main, margin: 16) == 500)
+        #expect(MainWindow.capped(5000, minimum: 132, to: Self.main, margin: 16) == 1052)
+        #expect(MainWindow.capped(50, minimum: 132, to: Self.main, margin: 16) == 132)
+    }
+
     /// A store of its own, a titled window not yet shown, and the store's name.
     static func make() -> (UserDefaults, NSWindow, String) {
         let suite = "MainWindowTests-\(UUID().uuidString)"
@@ -1056,6 +1130,55 @@ struct MainWindowTests {
     /// Lets the window post what it posts once its frame is set.
     static func settle() {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
+}
+
+/// The queue is as tall as its header and its rows, up to `maxVisibleRows` of them.
+@Suite
+@MainActor
+struct QueueHeightTests {
+    @Test
+    func showsUpToTheMostRows() {
+        #expect(ArchiveView.listHeight(rows: 3, rowHeight: 33) == 99)
+        #expect(ArchiveView.listHeight(rows: 20, rowHeight: 33) == 660)
+        #expect(ArchiveView.listHeight(rows: 30, rowHeight: 33) == 660)
+    }
+
+    /// Laid out in a window at its minimum size, with no room for the list, as archives are first
+    /// queued, the queue tells its height: the header's and its rows', all of them, or
+    /// `maxVisibleRows` of them.
+    @Test
+    func tellsTheHeightOfItsRows() {
+        let three = Self.queueHeight(listing: 3)
+        let row = (three - ArchiveView.headerHeight) / 3
+        #expect(row > 20 && row < 50)
+        // Taller than the window, most of the rows aren't laid out.
+        #expect(Self.queueHeight(listing: 20) == ArchiveView.headerHeight + 20 * row)
+        #expect(Self.queueHeight(listing: 40) == ArchiveView.headerHeight + 20 * row)
+    }
+
+    /// The height the view tells for an archive extracting, and `listing` more waiting below it.
+    static func queueHeight(listing: Int) -> CGFloat {
+        final class Told { var height: CGFloat = 0 }
+        let told = Told()
+        let state = ArchivesState()
+        state.items =
+            [ArchiveItem(url: URL(fileURLWithPath: "/tmp/current.zip"), status: .extracting, progress: 0.5)]
+            + (1...listing).map { ArchiveItem(url: URL(fileURLWithPath: "/tmp/\($0).zip"), status: .pending) }
+        let view = ArchiveView(state: state, updates: Updates(starting: false)) { told.height = $0 }
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: MainWindow.minimumSize),
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        defer { window.orderOut(nil) }
+        // Until it's told the rows' height, and then a little longer, for any change after.
+        var settled = 0
+        for _ in 0..<100 where settled < 5 {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            if told.height > ArchiveView.headerHeight { settled += 1 }
+        }
+        return told.height
     }
 }
 

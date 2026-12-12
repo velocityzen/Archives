@@ -5,10 +5,11 @@ import SwiftUI
 ///
 /// Empty, the window opens where it was last left empty, at that size, moved onto the screen
 /// most of it is on wherever it's off that screen, and shrunk to fit it. The first time, SwiftUI
-/// centers it at `emptySize`. Once archives are queued, by a drop or from Finder, it takes its
-/// minimum size at the top right of the active screen, the one with the pointer, and where it
-/// goes after that isn't remembered: the queue isn't emptied until the app quits. Only where the
-/// user moves it is remembered, not where it's placed as it opens.
+/// centers it at `emptySize`. Once archives are queued, by a drop or from Finder, it goes to the
+/// top right of the active screen, the one with the pointer, at its minimum width and as tall as
+/// the queue, and it grows and shrinks with the queue, its top where it is, no taller than its
+/// screen. Where it goes after that isn't remembered: the queue isn't emptied until the app
+/// quits. Only where the user moves it is remembered, not where it's placed as it opens.
 final class MainWindow {
     /// The size the empty window first opens at, centered.
     static let emptySize = CGSize(width: 250, height: 250)
@@ -32,6 +33,8 @@ final class MainWindow {
     private var openingFrame: CGRect?
     /// The height of the bar an update is offered in, below the content, while it shows.
     private var updateBarHeight: CGFloat = 0
+    /// The height the queue takes below the title bar, above the update bar, as archives extract.
+    private var queueHeight = MainWindow.minimumSize.height
 
     init(store: UserDefaults = .standard) {
         self.store = store
@@ -62,26 +65,46 @@ final class MainWindow {
         }
     }
 
-    /// Puts the window at its minimum size at the top right of the active screen, as archives
-    /// are queued.
+    /// Puts the window at the top right of the active screen, at its minimum width and as tall
+    /// as the queue, as archives are queued.
     func showQueue() {
         isEmpty = false
         guard let window, let screen = Self.activeScreen ?? window.screen ?? NSScreen.main else { return }
-        place(Self.topRight(of: screen.visibleFrame, size: minimumFrame(of: window), margin: Self.margin))
+        let size = CGSize(
+            width: minimumFrame(of: window).width, height: queueFrameHeight(of: window, on: screen.visibleFrame))
+        place(Self.topRight(of: screen.visibleFrame, size: size, margin: Self.margin))
+    }
+
+    /// Takes the height the queue takes below the title bar, `height`, as it changes: as archives
+    /// extract, the window grows or shrinks to it.
+    func setQueue(height: CGFloat) {
+        queueHeight = max(height, Self.minimumSize.height)
+        if !isEmpty {
+            fitQueue()
+        }
     }
 
     /// Makes room for the bar an update is offered in, `height` high, or none, below the content,
-    /// its top where it is. As archives extract, the window takes the bar's height on or off, as
-    /// it's at its minimum size or near it; empty, it only grows to its minimum, if it's smaller.
+    /// its top where it is. As archives extract, the window is as tall as the queue and the bar;
+    /// empty, it only grows to its minimum, if it's smaller.
     func setUpdateBar(height: CGFloat) {
-        let change = height - updateBarHeight
+        guard height != updateBarHeight else { return }
         updateBarHeight = height
-        guard change != 0, let window else { return }
+        guard let window else { return }
+        guard isEmpty else {
+            fitQueue()
+            return
+        }
         let frame = window.frame
         let minimum = minimumFrame(of: window).height
-        let newHeight = isEmpty ? max(frame.height, minimum) : max(frame.height + change, minimum)
-        guard newHeight != frame.height else { return }
-        place(CGRect(x: frame.minX, y: frame.maxY - newHeight, width: frame.width, height: newHeight))
+        guard frame.height < minimum else { return }
+        place(CGRect(x: frame.minX, y: frame.maxY - minimum, width: frame.width, height: minimum))
+    }
+
+    /// `height`, no less than `minimum`, and no taller than `screen` with `margin` above and
+    /// below it.
+    static func capped(_ height: CGFloat, minimum: CGFloat, to screen: CGRect, margin: CGFloat) -> CGFloat {
+        max(minimum, min(height, screen.height - 2 * margin))
     }
 
     /// The screen with the pointer.
@@ -129,6 +152,26 @@ final class MainWindow {
         return CGSize(
             width: Self.minimumSize.width + window.frame.width - layout.width,
             height: Self.minimumSize.height + updateBarHeight + window.frame.height - layout.height)
+    }
+
+    /// The window's height around the queue, and the bar an update is offered in, if it shows,
+    /// no taller than `screen` allows.
+    private func queueFrameHeight(of window: NSWindow, on screen: CGRect) -> CGFloat {
+        let titleBar = window.frame.height - window.contentLayoutRect.height
+        return Self.capped(
+            queueHeight + updateBarHeight + titleBar, minimum: minimumFrame(of: window).height, to: screen,
+            margin: Self.margin)
+    }
+
+    /// Makes the window as tall as the queue, its top where it is, unless its bottom would then
+    /// be below its screen's, `margin` from it: it's moved up to there.
+    private func fitQueue() {
+        guard let window, let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let frame = window.frame
+        let height = queueFrameHeight(of: window, on: screen)
+        guard height != frame.height else { return }
+        let bottom = max(frame.maxY - height, screen.minY + Self.margin)
+        place(CGRect(x: frame.minX, y: bottom, width: frame.width, height: height))
     }
 
     private func place(_ frame: CGRect) {

@@ -18,7 +18,7 @@ struct ArchivesApp: App {
 
     var body: some Scene {
         Window("Archives", id: "main") {
-            ArchiveView(state: state, updates: updates)
+            ArchiveView(state: state, updates: updates, onQueueHeight: { mainWindow.setQueue(height: $0) })
                 .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
                 .onChange(of: state.items.map(\.id)) { old, new in
                     // An archive queued, by a drop or from Finder.

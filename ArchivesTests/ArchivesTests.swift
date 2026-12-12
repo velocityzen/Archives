@@ -976,3 +976,77 @@ struct MainWindowTests {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     }
 }
+
+/// The panel a click on the empty window opens enables folders and what Archives extracts, no
+/// more, and shows once however often it's asked for.
+@Suite
+@MainActor
+struct ArchivePickerTests {
+    nonisolated static let extensions = ArchiveFormat.all.flatMap(\.fileExtensions)
+
+    @Test(arguments: extensions)
+    func enablesEveryExtensionArchivesExtracts(_ fileExtension: String) throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("archive.\(fileExtension)")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        #expect(ArchivePicker.accepts(file))
+    }
+
+    @Test(arguments: ["archive.xz", "notes.txt", "paper.pdf", "README", "archive.zip.txt"])
+    func disablesWhatArchivesDoesNotExtract(_ name: String) throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(name)
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        #expect(!ArchivePicker.accepts(file))
+    }
+
+    @Test
+    func enablesFoldersToLookInButNotPackages() throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let inside = folder.appendingPathComponent("Downloads", isDirectory: true)
+        let app = folder.appendingPathComponent("Tool.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
+        #expect(ArchivePicker.accepts(inside))
+        #expect(!ArchivePicker.accepts(app))
+    }
+
+    @Test
+    func showsOnePanelForADoubleClick() throws {
+        let picker = ArchivePicker()
+        var chosen: [URL]?
+        picker.choose { chosen = $0 }
+        picker.choose { chosen = $0 }
+        try #require(Self.wait { !Self.panels.isEmpty })
+        #expect(Self.panels.count == 1)
+        #expect(picker.isChoosing)
+
+        Self.panels.first?.cancel(nil)
+        #expect(Self.wait { !picker.isChoosing })
+        #expect(chosen == nil)
+    }
+
+    static var panels: [NSOpenPanel] {
+        NSApp.windows.compactMap { $0 as? NSOpenPanel }.filter(\.isVisible)
+    }
+
+    static func folder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ArchivePickerTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Whether `condition` holds within 5 seconds, while the main run loop runs.
+    static func wait(for condition: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while !condition() {
+            guard Date() < deadline else { return false }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        return true
+    }
+}

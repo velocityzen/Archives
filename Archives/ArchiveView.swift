@@ -3,6 +3,7 @@ import SwiftUI
 struct ArchiveView: View {
     var state: ArchivesState
     @State private var isTargeted = false
+    @State private var picker = ArchivePicker()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,6 +48,20 @@ struct ArchiveView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(32)
+        // A click anywhere in it, or a double click, opens a panel to choose archives in.
+        .contentShape(Rectangle())
+        .onTapGesture(perform: chooseArchives)
+        // The click that brings the window forward opens it too, when Archives isn't in front.
+        .allowsWindowActivationEvents()
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, chooseArchives)
+    }
+
+    private func chooseArchives() {
+        picker.choose { urls in
+            state.enqueue(urls)
+        }
     }
 
     private var headerHeight: CGFloat {

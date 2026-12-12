@@ -1,4 +1,4 @@
-import ArchiveKit
+@testable import ArchiveKit
 import Foundation
 import Synchronization
 import Testing
@@ -693,6 +693,18 @@ struct ProcessTests {
 
         #expect(result.failure == nil)
         #expect(told.withLock { $0 } == [0.25, 1, 1])
+    }
+
+    /// The helper's pipes are closed in any process the app starts, so none can hold them open.
+    @Test
+    func makesPipesNoOtherProcessGets() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(ExtractionProcess.makePipe(&ends) == 0)
+        defer { ends.forEach { close($0) } }
+
+        for end in ends {
+            #expect(fcntl(end, F_GETFD) & FD_CLOEXEC != 0, "\(end)")
+        }
     }
 
     /// Cancelling an extraction whose helper doesn't answer ends it within a second, cancelled.

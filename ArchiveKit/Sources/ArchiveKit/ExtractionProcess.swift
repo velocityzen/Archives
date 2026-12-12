@@ -136,6 +136,21 @@ public enum ExtractionProcess {
         return EX_OK
     }
 
+    /// Makes a pipe, as `pipe` does, whose ends are closed in any process the app starts: one
+    /// holding the write end of the helper's output would keep the app from hearing it end, and
+    /// one holding the write end of its input, from telling it to stop. The helper still gets the
+    /// two it's given, as the spawn's dup2 makes them anew, without the flag. Darwin has no
+    /// `pipe2`, so a process started by another thread between the two calls can still get them.
+    static func makePipe(_ ends: inout [Int32]) -> Int32 {
+        guard pipe(&ends) == 0 else {
+            return -1
+        }
+        for end in ends {
+            _ = fcntl(end, F_SETFD, FD_CLOEXEC)
+        }
+        return 0
+    }
+
     private static func readByte(_ file: Int32) -> UInt8? {
         var byte: UInt8 = 0
         while true {
@@ -278,10 +293,10 @@ public enum ExtractionProcess {
         func run() -> Result<Void, ArchiveError> {
             var input: [Int32] = [-1, -1]
             var output: [Int32] = [-1, -1]
-            guard pipe(&input) == 0 else {
+            guard ExtractionProcess.makePipe(&input) == 0 else {
                 return .failure(.processEnded("Couldn't make a pipe: \(String(cString: strerror(errno)))"))
             }
-            guard pipe(&output) == 0 else {
+            guard ExtractionProcess.makePipe(&output) == 0 else {
                 let code = errno
                 close(input[0])
                 close(input[1])

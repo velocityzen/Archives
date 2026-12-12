@@ -43,6 +43,11 @@ jobs:
           xcodebuild -version
           sw_vers
 
+      # Every Swift file the repository holds, by .swift-format's rules: any
+      # issue fails it, before the tests run.
+      - name: swift-format
+        run: git ls-files -z '*.swift' | xargs -0 swift format lint --strict
+
       - name: ArchiveKit
         run: swift test --package-path ArchiveKit
 

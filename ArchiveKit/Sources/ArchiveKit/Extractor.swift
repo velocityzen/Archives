@@ -448,6 +448,8 @@ struct Extraction {
         // Data is read only for an entry that may have some, as libarchive's own extract reads
         // it: RAR 5 fails reading data from a directory, which a symlink to one is marked as.
         let mayHaveData = archive_entry_size_is_set(entry) == 0 || archive_entry_size(entry) > 0
+        // A .gz's data is checked against its trailer, which libarchive doesn't check.
+        var gzip = format == .gzip ? GzipCheck() : nil
         var buffer: UnsafeRawPointer?
         var size = 0
         var offset: Int64 = 0
@@ -464,6 +466,7 @@ struct Extraction {
                 return .failure(LibArchive.readFailure(reader))
             }
             hasData = true
+            gzip?.add(buffer, count: size, at: offset)
             guard archive_write_data_block(writer, buffer, size, offset) >= ARCHIVE_WARN else {
                 return .failure(LibArchive.writeFailure(writer, path: path))
             }
@@ -472,6 +475,9 @@ struct Extraction {
         let finished = archive_write_finish_entry(writer)
         guard finished >= ARCHIVE_WARN else {
             return .failure(LibArchive.writeFailure(writer, path: path))
+        }
+        if let gzip, case .failure(let failure) = gzip.check(source) {
+            return .failure(failure)
         }
         return .success(quarantining && finished == ARCHIVE_OK)
     }

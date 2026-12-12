@@ -22,6 +22,8 @@ A lightweight macOS app for extracting archives. Drop files onto the window or d
 
 Every format is extracted by ArchiveKit, with the libarchive macOS ships: nothing needs to be installed. An archive holding several items goes into a new folder beside it, named as the archive without its extension. A single folder goes beside the archive as it is, and so does a single file, unless "New folder for a single file" is on in Settings. What's extracted from a downloaded, quarantined archive is quarantined too, so Gatekeeper checks it, and an entry that would be written outside the folder it's extracted into, through `..` or a symlink, ends the extraction.
 
+A .gz's data is checked against the CRC at its end, which libarchive doesn't check, and one that doesn't match it fails, as gunzip fails it. A .tar.gz's isn't checked, nor that of a .gz of several members, as `cat` joins them: the CRC at its end is only its last member's. A damaged one of those can extract as a success, as it does with `tar`.
+
 Archives dropped together extract at the same time, up to one fewer than the Mac's cores. Each extracts in a process of its own, the app's own executable started to extract, which is ended if it stops making progress. libarchive sets the umask of the process it runs in to 0 and back, so the app's own umask is never touched.
 
 ## Building

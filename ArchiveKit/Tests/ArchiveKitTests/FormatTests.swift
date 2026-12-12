@@ -136,6 +136,57 @@ struct FormatTests {
         #expect(message.contains("CRC"), "\(message)")
     }
 
+    /// A .gz whose data doesn't match the CRC in its trailer fails as unreadable, as gunzip
+    /// fails it, though libarchive doesn't check it: one with a byte of its data changed, stored
+    /// so that inflating doesn't find it, and one with a byte of its CRC changed.
+    @Test(arguments: [false, true])
+    func refusesAGzipThatFailsItsCRC(changingTheCRC: Bool) async throws {
+        let sandbox = Sandbox()
+        let contents = Array(String(repeating: "The quick brown fox jumps over the lazy dog.\n", count: 200).utf8)
+        let archive = sandbox.file("file.txt.gz")
+        try ArchiveWriter.write(
+            [Entry(path: "file.txt", kind: .file(contents))], format: .raw, filter: .gzip,
+            options: "gzip:compression-level=0", to: archive)
+        var bytes = try #require(FileManager.default.contents(atPath: archive.path).map(Array.init))
+        if changingTheCRC {
+            bytes[bytes.count - 8] ^= 0xff
+        } else {
+            let dog = try #require(bytes.firstRange(of: Array("lazy dog".utf8)))
+            bytes[dog.lowerBound + 5] = UInt8(ascii: "c")
+        }
+        try Data(bytes).write(to: archive)
+
+        let result = await TestExtractor.extract(archive, as: .gzip, into: sandbox.destination)
+
+        guard case .unreadable(let message) = result.failure else {
+            Issue.record("Expected .unreadable, got \(result)")
+            return
+        }
+        #expect(message.contains("CRC"), "\(message)")
+    }
+
+    /// A .gz of several members, as cat joins them, extracts whole: the CRC at its end is its
+    /// last member's, which the data of all of them doesn't match.
+    @Test
+    func extractsAGzipOfSeveralMembers() async throws {
+        let sandbox = Sandbox()
+        var joined: [UInt8] = []
+        for (index, part) in ["first\n", "second\n"].enumerated() {
+            let member = sandbox.file("member-\(index).gz")
+            try ArchiveWriter.write(
+                [Entry(path: "part", kind: .file(Array(part.utf8)))], format: .raw, filter: .gzip, to: member)
+            joined += try #require(FileManager.default.contents(atPath: member.path))
+        }
+        let archive = sandbox.file("joined.txt.gz")
+        try Data(joined).write(to: archive)
+
+        let result = await TestExtractor.extract(archive, as: .gzip, into: sandbox.destination)
+
+        #expect(result.failure == nil)
+        let extracted = FileManager.default.contents(atPath: sandbox.destination.appending(path: "joined.txt").path)
+        #expect(extracted == Data("first\nsecond\n".utf8))
+    }
+
     /// A Finder zip's __MACOSX folder isn't extracted: what's in it goes back on the files as
     /// extended attributes, as ditto puts it back.
     @Test

@@ -725,7 +725,9 @@ struct ProcessTests {
         let helper = try helper(
             #"/usr/bin/touch "$4/written"; printf 'ewritten\000'; exec /bin/sleep 60"#, in: sandbox)
         // Timed from the last it heard, not from the start: a shell and touch can take seconds to
-        // start on a busy machine, as CI's can be.
+        // start on a busy machine, as CI's can be. Bound well short of the 30 seconds it waits
+        // when it's given no time, and of the minute the helper would sleep, with room for a
+        // busy runner, where the end has come over 3 seconds after.
         let heard = Mutex<ContinuousClock.Instant?>(nil)
 
         let result = await ExtractionProcess.extract(
@@ -734,7 +736,8 @@ struct ProcessTests {
 
         #expect(result.failure == .stalled)
         let last = try #require(heard.withLock { $0 })
-        #expect(ContinuousClock.now - last < .seconds(3))
+        let silence = ContinuousClock.now - last
+        #expect(silence < .seconds(15), "Ended \(silence) after the helper last said anything")
         #expect(Disk.items(under: sandbox.destination).map(\.path) == ["written"])
         for path in ["written", ""] {
             #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(path.debugDescription)")

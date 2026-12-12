@@ -13,7 +13,7 @@ struct ArchiveView: View {
                     .safeAreaPadding(.top, 32)
             }
         }
-        .frame(minWidth: 250, minHeight: 200)
+        .frame(minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height)
         .background {
             VisualEffectView(
                 material: .menu,

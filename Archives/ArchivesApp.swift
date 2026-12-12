@@ -5,6 +5,7 @@ import SwiftUI
 struct ArchivesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var state = ArchivesState()
+    @State private var mainWindow = MainWindow()
     /// Sparkle's updater, made and started once, as the app is.
     private let updaterController: SPUStandardUpdaterController
     private let updates: CheckForUpdatesViewModel
@@ -22,6 +23,13 @@ struct ArchivesApp: App {
     var body: some Scene {
         Window("Archives", id: "main") {
             ArchiveView(state: state)
+                .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
+                .onChange(of: state.items.map(\.id)) { old, new in
+                    // An archive queued, by a drop or from Finder.
+                    if new.contains(where: { !old.contains($0) }) {
+                        mainWindow.showQueue()
+                    }
+                }
                 .onAppear {
                     appDelegate.state = state
                 }
@@ -29,7 +37,14 @@ struct ArchivesApp: App {
                     state.enqueue(url)
                 }
         }
-        .windowResizability(.contentSize)
+        // The content's minimum, and no maximum: MainWindow sizes it, not SwiftUI, as its content
+        // changes.
+        .windowResizability(.contentMinSize)
+        // Centered the first time. MainWindow places it after that, so SwiftUI doesn't restore it.
+        .defaultWindowPlacement { _, _ in
+            WindowPlacement(.center, size: MainWindow.emptySize)
+        }
+        .restorationBehavior(.disabled)
         .commands {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesView(viewModel: updates)

@@ -828,3 +828,151 @@ struct QueueTests {
         #expect(ArchivesState.extractionLimit == max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
     }
 }
+
+/// The main window opens where it was left while empty, kept on its screen, and goes to the top
+/// right of the active screen at its minimum size once archives are queued.
+@Suite
+@MainActor
+struct MainWindowTests {
+    nonisolated static let main = CGRect(x: 0, y: 0, width: 1728, height: 1084)
+    nonisolated static let above = CGRect(x: -832, y: 1117, width: 2560, height: 1410)
+    nonisolated static let minimum = CGSize(width: 250, height: 232)
+
+    /// A frame, the screens it's fitted onto, and where it goes.
+    nonisolated static let fits: [(CGRect, CGRect)] = [
+        // On the main screen: where it is.
+        (CGRect(x: 100, y: 100, width: 400, height: 300), CGRect(x: 100, y: 100, width: 400, height: 300)),
+        // Off its right edge.
+        (CGRect(x: 1600, y: 300, width: 400, height: 300), CGRect(x: 1328, y: 300, width: 400, height: 300)),
+        // On both screens, most on the one above.
+        (CGRect(x: 1600, y: 1000, width: 400, height: 300), CGRect(x: 1328, y: 1117, width: 400, height: 300)),
+        // On no screen: onto the first.
+        (CGRect(x: 5000, y: 5000, width: 400, height: 300), CGRect(x: 1328, y: 784, width: 400, height: 300)),
+        // Taller than its screen.
+        (CGRect(x: 100, y: 50, width: 400, height: 1200), CGRect(x: 100, y: 0, width: 400, height: 1084)),
+        // Smaller than the minimum.
+        (CGRect(x: 100, y: 100, width: 100, height: 100), CGRect(x: 100, y: 100, width: 250, height: 232)),
+    ]
+
+    @Test(arguments: fits)
+    func fitsAFrameOntoTheScreenMostOfItIsOn(frame: CGRect, fitted: CGRect) {
+        #expect(MainWindow.fitted(frame, onto: [Self.main, Self.above], minimum: Self.minimum) == fitted)
+    }
+
+    @Test
+    func putsAFrameInTheTopRightCorner() {
+        let frame = MainWindow.topRight(of: Self.above, size: Self.minimum, margin: 16)
+        #expect(frame == CGRect(x: 1462, y: 2279, width: 250, height: 232))
+    }
+
+    @Test
+    func remembersWhereTheUserLeavesTheEmptyWindowOnly() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+
+        let left = CGRect(x: 120, y: 140, width: 320, height: 280)
+        window.setFrame(left, display: false)
+        Self.settle()
+        #expect(Self.saved(store) == left)
+
+        placement.showQueue()
+        #expect(window.frame == Self.topRight(of: window))
+        // Where it's moved with archives queued isn't remembered.
+        window.setFrame(CGRect(x: 200, y: 200, width: 300, height: 300), display: false)
+        Self.settle()
+        #expect(Self.saved(store) == left)
+    }
+
+    @Test
+    func opensWhereTheEmptyWindowWasLeftOnItsScreen() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let screen = NSScreen.screens[0].visibleFrame
+        let offRight = CGRect(x: screen.maxX - 100, y: screen.minY + 100, width: 400, height: 300)
+        store.set(NSStringFromRect(offRight), forKey: MainWindow.frameKey)
+
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+        let opened = MainWindow.fitted(
+            offRight, onto: NSScreen.screens.map(\.visibleFrame), minimum: Self.minimumFrame(of: window))
+        #expect(window.frame == opened)
+        #expect(screen.contains(opened) || NSScreen.screens.count > 1)
+
+        // SwiftUI places the window after its content is in it, before it shows it.
+        window.setFrame(CGRect(x: 10, y: 10, width: 260, height: 260), display: false)
+        Self.settle()
+        #expect(window.frame == opened)
+        #expect(Self.saved(store) == offRight)
+        withExtendedLifetime(placement) {}
+    }
+
+    @Test
+    func doesNotRememberWhereTheWindowFirstOpens() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+
+        let centered = CGRect(x: 30, y: 40, width: 250, height: 250)
+        window.setFrame(centered, display: false)
+        Self.settle()
+        #expect(window.frame == centered)
+        #expect(store.string(forKey: MainWindow.frameKey) == nil)
+        withExtendedLifetime(placement) {}
+    }
+
+    @Test
+    func opensAtTheTopRightWithArchivesQueued() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        store.set(NSStringFromRect(CGRect(x: 100, y: 100, width: 400, height: 300)), forKey: MainWindow.frameKey)
+
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+        // An archive opened from Finder, before the window shows.
+        placement.showQueue()
+        window.setFrame(CGRect(x: 10, y: 10, width: 260, height: 260), display: false)
+        Self.settle()
+        #expect(window.frame == Self.topRight(of: window))
+    }
+
+    /// A store of its own, a titled window not yet shown, and the store's name.
+    static func make() -> (UserDefaults, NSWindow, String) {
+        let suite = "MainWindowTests-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return (store, window, suite)
+    }
+
+    static func end(_ window: NSWindow, _ suite: String) {
+        window.orderOut(nil)
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
+
+    static func saved(_ store: UserDefaults) -> CGRect? {
+        store.string(forKey: MainWindow.frameKey).map(NSRectFromString)
+    }
+
+    static func minimumFrame(of window: NSWindow) -> CGSize {
+        CGSize(
+            width: MainWindow.minimumSize.width + window.frame.width - window.contentLayoutRect.width,
+            height: MainWindow.minimumSize.height + window.frame.height - window.contentLayoutRect.height)
+    }
+
+    static func topRight(of window: NSWindow) -> CGRect {
+        let screen = MainWindow.activeScreen ?? window.screen ?? NSScreen.main!
+        return MainWindow.topRight(
+            of: screen.visibleFrame, size: minimumFrame(of: window), margin: MainWindow.margin)
+    }
+
+    /// Lets the window post what it posts once its frame is set.
+    static func settle() {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
+}

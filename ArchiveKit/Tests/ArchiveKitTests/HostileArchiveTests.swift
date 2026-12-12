@@ -724,14 +724,17 @@ struct ProcessTests {
         let archive = try archive(in: sandbox, quarantined: true)
         let helper = try helper(
             #"/usr/bin/touch "$4/written"; printf 'ewritten\000'; exec /bin/sleep 60"#, in: sandbox)
-        let clock = ContinuousClock()
-        let started = clock.now
+        // Timed from the last it heard, not from the start: a shell and touch can take seconds to
+        // start on a busy machine, as CI's can be.
+        let heard = Mutex<ContinuousClock.Instant?>(nil)
 
         let result = await ExtractionProcess.extract(
-            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1))
+            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1),
+            onEntry: { _ in heard.withLock { $0 = .now } })
 
         #expect(result.failure == .stalled)
-        #expect(clock.now - started < .seconds(3))
+        let last = try #require(heard.withLock { $0 })
+        #expect(ContinuousClock.now - last < .seconds(3))
         #expect(Disk.items(under: sandbox.destination).map(\.path) == ["written"])
         for path in ["written", ""] {
             #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(path.debugDescription)")
@@ -856,6 +859,12 @@ struct ProcessTests {
         helper.standardInput = input
         helper.standardOutput = output
         helper.standardError = FileHandle.nullDevice
+        // Its end, as terminationHandler tells it, kept until it's awaited. waitUntilExit was
+        // seen to wait for good, the helper long gone, when called after an await, as here: it
+        // waits on the run loop of the thread it's called on, not the one that started it.
+        let exited = AsyncStream<Void> { ended in
+            helper.terminationHandler = { _ in ended.finish() }
+        }
         try helper.run()
         defer {
             if helper.isRunning {
@@ -895,7 +904,7 @@ struct ProcessTests {
         try output.fileHandleForReading.close()
         try? fifo.write(contentsOf: Data(tar[rest...]))
         try? fifo.close()
-        helper.waitUntilExit()
+        for await _ in exited {}
 
         #expect(helper.terminationReason == .exit, "Ended by signal \(helper.terminationStatus)")
         #expect(helper.terminationStatus == 0)

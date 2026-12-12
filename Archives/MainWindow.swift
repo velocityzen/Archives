@@ -30,6 +30,8 @@ final class MainWindow {
     /// Where the window was placed as it opened, which it's kept at until it shows: SwiftUI
     /// places it after its content is in it, where it was placed here.
     private var openingFrame: CGRect?
+    /// The height of the bar an update is offered in, below the content, while it shows.
+    private var updateBarHeight: CGFloat = 0
 
     init(store: UserDefaults = .standard) {
         self.store = store
@@ -66,6 +68,20 @@ final class MainWindow {
         isEmpty = false
         guard let window, let screen = Self.activeScreen ?? window.screen ?? NSScreen.main else { return }
         place(Self.topRight(of: screen.visibleFrame, size: minimumFrame(of: window), margin: Self.margin))
+    }
+
+    /// Makes room for the bar an update is offered in, `height` high, or none, below the content,
+    /// its top where it is. As archives extract, the window takes the bar's height on or off, as
+    /// it's at its minimum size or near it; empty, it only grows to its minimum, if it's smaller.
+    func setUpdateBar(height: CGFloat) {
+        let change = height - updateBarHeight
+        updateBarHeight = height
+        guard change != 0, let window else { return }
+        let frame = window.frame
+        let minimum = minimumFrame(of: window).height
+        let newHeight = isEmpty ? max(frame.height, minimum) : max(frame.height + change, minimum)
+        guard newHeight != frame.height else { return }
+        place(CGRect(x: frame.minX, y: frame.maxY - newHeight, width: frame.width, height: newHeight))
     }
 
     /// The screen with the pointer.
@@ -105,13 +121,14 @@ final class MainWindow {
         return frame.isEmpty ? nil : frame
     }
 
-    /// The window's frame around content of the minimum size: the content is laid out below the
-    /// title bar, which the window's content view reaches under.
+    /// The window's frame around content of the minimum size, and the bar an update is offered
+    /// in, if it shows: the content is laid out below the title bar, which the window's content
+    /// view reaches under.
     private func minimumFrame(of window: NSWindow) -> CGSize {
         let layout = window.contentLayoutRect.size
         return CGSize(
             width: Self.minimumSize.width + window.frame.width - layout.width,
-            height: Self.minimumSize.height + window.frame.height - layout.height)
+            height: Self.minimumSize.height + updateBarHeight + window.frame.height - layout.height)
     }
 
     private func place(_ frame: CGRect) {

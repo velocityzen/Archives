@@ -438,7 +438,7 @@
 				INFOPLIST_FILE = Archives/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Archives;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2025–2026 2dubs LLC";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -474,7 +474,7 @@
 				INFOPLIST_FILE = Archives/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Archives;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2025–2026 2dubs LLC";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

@@ -7,6 +7,10 @@
     <string>https://velocityzen.github.io/Archives/appcast.xml</string>
     <key>SUPublicEDKey</key>
     <string>qaA1qo1paHLaOagUm7OGGvlOOcIzu49IO3MDr5jLO+g=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUAutomaticallyUpdate</key>
+    <true/>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

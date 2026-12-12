@@ -2,19 +2,26 @@ import SwiftUI
 
 struct ArchiveView: View {
     var state: ArchivesState
+    var updates: Updates
     @State private var isTargeted = false
     @State private var picker = ArchivePicker()
 
     var body: some View {
         VStack(spacing: 0) {
-            if state.items.isEmpty {
-                idleView
-            } else {
-                queueView
-                    .safeAreaPadding(.top, 32)
+            VStack(spacing: 0) {
+                if state.items.isEmpty {
+                    idleView
+                } else {
+                    queueView
+                        .safeAreaPadding(.top, 32)
+                }
+            }
+            .frame(minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height)
+
+            if let offer = updates.offer {
+                UpdateBar(offer: offer, update: updates.update, later: updates.later)
             }
         }
-        .frame(minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height)
         .background {
             VisualEffectView(
                 material: .menu,
@@ -245,7 +252,7 @@ struct ArchiveView: View {
 }
 
 #Preview("Empty State") {
-    ArchiveView(state: ArchivesState())
+    ArchiveView(state: ArchivesState(), updates: Updates(starting: false))
 }
 
 #Preview("Single Item Extracting") {
@@ -257,7 +264,7 @@ struct ArchiveView: View {
             progress: 0.4
         )
     ]
-    return ArchiveView(state: state)
+    return ArchiveView(state: state, updates: Updates(starting: false))
 }
 
 #Preview("Multiple Items in Queue") {
@@ -282,7 +289,7 @@ struct ArchiveView: View {
             status: .pending
         ),
     ]
-    return ArchiveView(state: state)
+    return ArchiveView(state: state, updates: Updates(starting: false))
 }
 
 #Preview("All Completed Successfully") {
@@ -301,7 +308,7 @@ struct ArchiveView: View {
             status: .success(destination: "/Users/test/Downloads/archive3")
         ),
     ]
-    return ArchiveView(state: state)
+    return ArchiveView(state: state, updates: Updates(starting: false))
 }
 
 #Preview("With Errors") {
@@ -320,7 +327,7 @@ struct ArchiveView: View {
             status: .pending
         ),
     ]
-    return ArchiveView(state: state)
+    return ArchiveView(state: state, updates: Updates(starting: false))
 }
 
 #Preview("Single Item Failed") {
@@ -331,7 +338,7 @@ struct ArchiveView: View {
             status: .error("Password-protected archives aren't supported.")
         )
     ]
-    return ArchiveView(state: state)
+    return ArchiveView(state: state, updates: Updates(starting: false))
 }
 
 #Preview("Long Filename") {
@@ -345,7 +352,53 @@ struct ArchiveView: View {
             status: .extracting
         )
     ]
-    return ArchiveView(state: state)
+    return ArchiveView(state: state, updates: Updates(starting: false))
+}
+
+#Preview("Update Ready") {
+    ArchiveView(state: ArchivesState(), updates: .offering(.ready(version: "0.2.0")))
+}
+
+#Preview("Update Available") {
+    ArchiveView(state: ArchivesState(), updates: .offering(.available(version: "0.2.0")))
+}
+
+#Preview("Update Ready While Extracting") {
+    let state = ArchivesState()
+    state.items = [
+        ArchiveItem(
+            url: URL(fileURLWithPath: "/Users/test/Downloads/archive.zip"),
+            status: .extracting,
+            progress: 0.4
+        )
+    ]
+    return ArchiveView(state: state, updates: .offering(.ready(version: "0.2.0")))
+}
+
+#Preview("Update Ready After Extracting") {
+    let state = ArchivesState()
+    state.items = [
+        ArchiveItem(
+            url: URL(fileURLWithPath: "/Users/test/Downloads/archive1.zip"),
+            status: .success(destination: "/Users/test/Downloads/archive1")
+        ),
+        ArchiveItem(
+            url: URL(fileURLWithPath: "/Users/test/Downloads/archive2.zip"),
+            status: .success(destination: "/Users/test/Downloads/archive2")
+        ),
+    ]
+    return ArchiveView(state: state, updates: .offering(.ready(version: "0.2.0")))
+}
+
+#Preview("Update Available With Errors") {
+    let state = ArchivesState()
+    state.items = [
+        ArchiveItem(
+            url: URL(fileURLWithPath: "/Users/test/Downloads/secret.zip"),
+            status: .error("Password-protected archives aren't supported.")
+        )
+    ]
+    return ArchiveView(state: state, updates: .offering(.available(version: "0.2.0")))
 }
 
 #Preview("Large Queue") {
@@ -363,5 +416,19 @@ struct ArchiveView: View {
                 status: .pending
             )
         }
-    return ArchiveView(state: state)
+    return ArchiveView(state: state, updates: Updates(starting: false))
+}
+
+extension Updates {
+    /// Updates that offer `offer`, without Sparkle, for previews.
+    fileprivate static func offering(_ offer: UpdateOffer) -> Updates {
+        let updates = Updates(starting: false)
+        switch offer {
+            case .ready(let version):
+                updates.offerReady(version: version) {}
+            case .available(let version):
+                updates.offerAvailable(version: version)
+        }
+        return updates
+    }
 }

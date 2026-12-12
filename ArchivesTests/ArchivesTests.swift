@@ -1,5 +1,6 @@
 import ArchiveKit
 import Foundation
+import Sparkle
 import Synchronization
 import SwiftUI
 import Testing
@@ -690,6 +691,33 @@ struct QueueTests {
         try await Self.wait { quits.withLock { $0 } > 0 }
     }
 
+    /// With "Quit app" on, the app doesn't quit after its extractions while an update is offered
+    /// in the main window, whose button restarts into it, and does after the next once it's not.
+    @Test
+    func doesNotQuitWhileAnUpdateIsOffered() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try Self.store(in: folder)
+        store.set(true, forKey: Preferences.quitAfterExtraction.key)
+        let quits = Mutex(0)
+        let quitDelay = Duration.milliseconds(100)
+        let state = ArchivesState(
+            store: store, quitDelay: quitDelay, terminate: { quits.withLock { $0 += 1 } },
+            extract: { url, _, _, _ in .success(url.deletingPathExtension()) })
+
+        state.isUpdateOffered = true
+        state.enqueue(folder.appending(path: "first.zip"))
+        try await Self.wait { state.hasCompleted }
+        try await Task.sleep(for: quitDelay + .milliseconds(300))
+        #expect(quits.withLock { $0 } == 0)
+
+        state.isUpdateOffered = false
+        state.enqueue(folder.appending(path: "second.zip"))
+        try await Self.wait { quits.withLock { $0 } > 0 }
+    }
+
     /// Stopping, as the app quits, cancels what's extracting, starts nothing more, and says it's
     /// done once every extraction has ended.
     @Test
@@ -939,6 +967,60 @@ struct MainWindowTests {
         #expect(window.frame == Self.topRight(of: window))
     }
 
+    /// As archives extract, the window grows by the update bar's height as it shows, its top
+    /// where it is, and shrinks back as it goes.
+    @Test
+    func makesRoomForAnUpdateWhileArchivesExtract() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: false)
+        let queued = window.frame
+
+        placement.setUpdateBar(height: UpdateBar.height)
+        #expect(window.frame.maxY == queued.maxY)
+        #expect(window.frame.height == queued.height + UpdateBar.height)
+        #expect(window.frame.width == queued.width)
+
+        placement.setUpdateBar(height: 0)
+        #expect(window.frame == queued)
+
+        // Placed for archives queued while the bar shows, at the minimum with room for it.
+        placement.setUpdateBar(height: UpdateBar.height)
+        placement.showQueue()
+        #expect(window.frame.height == queued.height + UpdateBar.height)
+        #expect(Self.saved(store) == nil)
+    }
+
+    /// Empty, the window keeps its size as the update bar shows, unless it's smaller than its
+    /// minimum with the bar, and where it's left is still where its user left it.
+    @Test
+    func makesRoomForAnUpdateInTheEmptyWindowOnlyIfItMust() {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+        let left = CGRect(x: 120, y: 140, width: 320, height: 280)
+        window.setFrame(left, display: false)
+        Self.settle()
+
+        placement.setUpdateBar(height: UpdateBar.height)
+        #expect(window.frame == left)
+        placement.setUpdateBar(height: 0)
+        #expect(window.frame == left)
+
+        let smallest = CGRect(origin: left.origin, size: Self.minimumFrame(of: window))
+        window.setFrame(smallest, display: false)
+        Self.settle()
+        placement.setUpdateBar(height: UpdateBar.height)
+        Self.settle()
+        #expect(window.frame.height == smallest.height + UpdateBar.height)
+        #expect(window.frame.maxY == smallest.maxY)
+        #expect(Self.saved(store) == smallest)
+    }
+
     /// A store of its own, a titled window not yet shown, and the store's name.
     static func make() -> (UserDefaults, NSWindow, String) {
         let suite = "MainWindowTests-\(UUID().uuidString)"
@@ -1048,5 +1130,71 @@ struct ArchivePickerTests {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         }
         return true
+    }
+}
+
+/// The update the main window offers: one that's ready restarts into it, one that's found opens
+/// Sparkle's window for it, and Later stops offering either.
+@Suite
+@MainActor
+struct UpdatesTests {
+    @Test
+    func restartsIntoAReadyUpdate() {
+        let updates = Updates(starting: false)
+        var installs = 0
+        updates.offerReady(version: "0.2.0") { installs += 1 }
+        #expect(updates.offer == .ready(version: "0.2.0"))
+
+        updates.update()
+        #expect(installs == 1)
+    }
+
+    @Test
+    func stopsOfferingAnUpdateLater() {
+        let updates = Updates(starting: false)
+        var installs = 0
+        updates.offerReady(version: "0.2.0") { installs += 1 }
+        updates.later()
+        #expect(updates.offer == nil)
+        updates.update()
+        #expect(installs == 0)
+
+        updates.offerAvailable(version: "0.3.0")
+        updates.later()
+        #expect(updates.offer == nil)
+    }
+
+    /// A found update is withdrawn once Sparkle's window shows it, or its session ends; a ready
+    /// one isn't, as it's still installed by a restart.
+    @Test
+    func withdrawsAFoundUpdateOnly() {
+        let updates = Updates(starting: false)
+        updates.offerAvailable(version: "0.2.0")
+        #expect(updates.offer == .available(version: "0.2.0"))
+        updates.withdrawAvailable()
+        #expect(updates.offer == nil)
+
+        updates.offerReady(version: "0.2.0") {}
+        updates.withdrawAvailable()
+        #expect(updates.offer == .ready(version: "0.2.0"))
+    }
+
+    /// Sparkle shows nothing of its own for an update it downloaded, or found on a schedule: the
+    /// main window offers them.
+    @Test
+    func takesSparklesScheduledUpdatesFromIt() {
+        let updates = Updates(starting: false)
+        #expect(updates.supportsGentleScheduledUpdateReminders)
+        let item = SUAppcastItem.empty()
+        #expect(!updates.standardUserDriverShouldHandleShowingScheduledUpdate(item, andInImmediateFocus: true))
+
+        var installs = 0
+        let updater = SPUUpdater(
+            hostBundle: .main, applicationBundle: .main,
+            userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil), delegate: nil)
+        #expect(updates.updater(updater, willInstallUpdateOnQuit: item) { installs += 1 })
+        #expect(updates.offer == .ready(version: item.displayVersionString))
+        updates.update()
+        #expect(installs == 1)
     }
 }

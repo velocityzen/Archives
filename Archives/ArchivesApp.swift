@@ -1,4 +1,3 @@
-import Sparkle
 import SwiftUI
 
 /// Run by Main, unless the app was started to extract.
@@ -7,28 +6,30 @@ struct ArchivesApp: App {
     @State private var state = ArchivesState()
     @State private var mainWindow = MainWindow()
     /// Sparkle's updater, made and started once, as the app is.
-    private let updaterController: SPUStandardUpdaterController
-    private let updates: CheckForUpdatesViewModel
+    private let updates: Updates
 
     init() {
         // Versions that ran command-line tools kept what they found here.
         UserDefaults.standard.removeObject(forKey: "detectedCLITools")
         UserDefaults.standard.removeObject(forKey: "hasScannedCLITools")
 
-        updaterController = SPUStandardUpdaterController(
-            startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
-        updates = CheckForUpdatesViewModel(updater: updaterController.updater)
+        updates = Updates()
     }
 
     var body: some Scene {
         Window("Archives", id: "main") {
-            ArchiveView(state: state)
+            ArchiveView(state: state, updates: updates)
                 .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
                 .onChange(of: state.items.map(\.id)) { old, new in
                     // An archive queued, by a drop or from Finder.
                     if new.contains(where: { !old.contains($0) }) {
                         mainWindow.showQueue()
                     }
+                }
+                .onChange(of: updates.offer != nil, initial: true) { _, isOffered in
+                    // The app stays open while an update is offered, and the window makes room for it.
+                    state.isUpdateOffered = isOffered
+                    mainWindow.setUpdateBar(height: isOffered ? UpdateBar.height : 0)
                 }
                 .onAppear {
                     appDelegate.state = state
@@ -47,12 +48,12 @@ struct ArchivesApp: App {
         .restorationBehavior(.disabled)
         .commands {
             CommandGroup(after: .appInfo) {
-                CheckForUpdatesView(viewModel: updates)
+                CheckForUpdatesView(updates: updates)
             }
         }
 
         Settings {
-            SettingsView(isOpen: $state.isSettingsOpen)
+            SettingsView(isOpen: $state.isSettingsOpen, updates: updates)
         }
     }
 }

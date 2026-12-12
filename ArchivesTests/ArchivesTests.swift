@@ -621,25 +621,32 @@ struct QueueTests {
         let store = try Self.store(in: folder)
         store.set(true, forKey: Preferences.quitAfterExtraction.key)
         let quits = Mutex(0)
+        let release = Mutex(false)
+        // Timed by what the test lets happen, not by sleeps: a busy runner, as CI's, overslept
+        // them. The second extracts until it's let go, and the app waits long enough to quit
+        // for the test to queue it in that time, however slow it is.
+        let quitDelay = Duration.seconds(2)
         let state = ArchivesState(
-            store: store, quitDelay: .milliseconds(200), terminate: { quits.withLock { $0 += 1 } },
+            store: store, quitDelay: quitDelay, terminate: { quits.withLock { $0 += 1 } },
             extract: { url, _, _, _ in
-                if url.lastPathComponent == "second.zip" {
-                    try? await Task.sleep(for: .milliseconds(500))
+                while url.lastPathComponent == "second.zip", !release.withLock({ $0 }) {
+                    try? await Task.sleep(for: .milliseconds(10))
                 }
                 return .success(url.deletingPathExtension())
             })
 
         state.enqueue(folder.appending(path: "first.zip"))
         try await Self.wait { state.hasCompleted }
+        let completed = ContinuousClock.now
         // While the app waits to quit.
         try await Task.sleep(for: .milliseconds(50))
         state.enqueue(folder.appending(path: "second.zip"))
         // Past when it would have quit, while the second extracts.
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(until: completed + quitDelay + .milliseconds(300), clock: .continuous)
         #expect(quits.withLock { $0 } == 0)
         #expect(state.items.last?.status == .extracting)
 
+        release.withLock { $0 = true }
         try await Self.wait { quits.withLock { $0 } > 0 }
         #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
         try await Task.sleep(for: .milliseconds(300))

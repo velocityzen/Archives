@@ -31,8 +31,9 @@ public enum Extractor {
     /// - The first entry that can't be read or written ends the extraction, and what was
     ///   extracted before it stays.
     ///
-    /// The work runs on a thread of its own, not on Swift's cooperative pool. `onEntry` is called
-    /// there with each entry's path, relative to `destination`, before the entry is written.
+    /// The work runs on one of GCD's worker threads, which it holds until it's done, not on Swift's
+    /// cooperative pool. `onEntry` is called there with each entry's path, relative to
+    /// `destination`, before the entry is written.
     /// `onProgress` is called there too, at most every quarter second, with how much of
     /// `source` has been read, from 0 to 1: how far the extraction has got. Cancelling the
     /// calling task ends the extraction before the next entry or block of data, with
@@ -47,6 +48,8 @@ public enum Extractor {
         let cancellation = Cancellation()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
+                // A thread of its own, as ExtractionProcess starts, costs each extraction 5 or 6
+                // mallocs more, which the benchmarks of a single file find.
                 DispatchQueue.global(qos: .userInitiated).async {
                     var extraction = Extraction(
                         source: source.path,

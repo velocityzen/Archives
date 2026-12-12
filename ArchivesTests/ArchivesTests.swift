@@ -894,7 +894,7 @@ struct MainWindowTests {
     }
 
     @Test
-    func remembersWhereTheUserLeavesTheEmptyWindowOnly() {
+    func remembersWhereTheUserLeavesTheEmptyWindowOnly() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
@@ -903,19 +903,19 @@ struct MainWindowTests {
 
         let left = CGRect(x: 120, y: 140, width: 320, height: 280)
         window.setFrame(left, display: false)
-        Self.settle()
+        await Self.settle()
         #expect(Self.saved(store) == left)
 
         placement.showQueue()
         #expect(window.frame == Self.topRight(of: window))
         // Where it's moved with archives queued isn't remembered.
         window.setFrame(CGRect(x: 200, y: 200, width: 300, height: 300), display: false)
-        Self.settle()
+        await Self.settle()
         #expect(Self.saved(store) == left)
     }
 
     @Test
-    func opensWhereTheEmptyWindowWasLeftOnItsScreen() {
+    func opensWhereTheEmptyWindowWasLeftOnItsScreen() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         let screen = NSScreen.screens[0].visibleFrame
@@ -931,14 +931,14 @@ struct MainWindowTests {
 
         // SwiftUI places the window after its content is in it, before it shows it.
         window.setFrame(CGRect(x: 10, y: 10, width: 260, height: 260), display: false)
-        Self.settle()
+        await Self.settle()
         #expect(window.frame == opened)
         #expect(Self.saved(store) == offRight)
         withExtendedLifetime(placement) {}
     }
 
     @Test
-    func doesNotRememberWhereTheWindowFirstOpens() {
+    func doesNotRememberWhereTheWindowFirstOpens() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         let placement = MainWindow(store: store)
@@ -946,14 +946,14 @@ struct MainWindowTests {
 
         let centered = CGRect(x: 30, y: 40, width: 250, height: 250)
         window.setFrame(centered, display: false)
-        Self.settle()
+        await Self.settle()
         #expect(window.frame == centered)
         #expect(store.string(forKey: MainWindow.frameKey) == nil)
         withExtendedLifetime(placement) {}
     }
 
     @Test
-    func opensAtTheTopRightWithArchivesQueued() {
+    func opensAtTheTopRightWithArchivesQueued() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         store.set(NSStringFromRect(CGRect(x: 100, y: 100, width: 400, height: 300)), forKey: MainWindow.frameKey)
@@ -963,7 +963,7 @@ struct MainWindowTests {
         // An archive opened from Finder, before the window shows.
         placement.showQueue()
         window.setFrame(CGRect(x: 10, y: 10, width: 260, height: 260), display: false)
-        Self.settle()
+        await Self.settle()
         #expect(window.frame == Self.topRight(of: window))
     }
 
@@ -996,7 +996,7 @@ struct MainWindowTests {
     /// Empty, the window keeps its size as the update bar shows, unless it's smaller than its
     /// minimum with the bar, and where it's left is still where its user left it.
     @Test
-    func makesRoomForAnUpdateInTheEmptyWindowOnlyIfItMust() {
+    func makesRoomForAnUpdateInTheEmptyWindowOnlyIfItMust() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
@@ -1004,7 +1004,7 @@ struct MainWindowTests {
         placement.attach(window, isEmpty: true)
         let left = CGRect(x: 120, y: 140, width: 320, height: 280)
         window.setFrame(left, display: false)
-        Self.settle()
+        await Self.settle()
 
         placement.setUpdateBar(height: UpdateBar.height)
         #expect(window.frame == left)
@@ -1013,9 +1013,9 @@ struct MainWindowTests {
 
         let smallest = CGRect(origin: left.origin, size: Self.minimumFrame(of: window))
         window.setFrame(smallest, display: false)
-        Self.settle()
+        await Self.settle()
         placement.setUpdateBar(height: UpdateBar.height)
-        Self.settle()
+        await Self.settle()
         #expect(window.frame.height == smallest.height + UpdateBar.height)
         #expect(window.frame.maxY == smallest.maxY)
         #expect(Self.saved(store) == smallest)
@@ -1049,7 +1049,7 @@ struct MainWindowTests {
 
     /// Archives queued put the window at the top right as tall as the queue already is.
     @Test
-    func showsTheQueueAsTallAsItIs() {
+    func showsTheQueueAsTallAsItIs() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
@@ -1057,7 +1057,7 @@ struct MainWindowTests {
         placement.attach(window, isEmpty: true)
         let left = CGRect(x: 120, y: 140, width: 320, height: 280)
         window.setFrame(left, display: false)
-        Self.settle()
+        await Self.settle()
 
         // Empty, the window stays where its user left it.
         placement.setQueue(height: 300)
@@ -1127,9 +1127,10 @@ struct MainWindowTests {
             of: screen.visibleFrame, size: minimumFrame(of: window), margin: MainWindow.margin)
     }
 
-    /// Lets the window post what it posts once its frame is set.
-    static func settle() {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    /// Lets the window post what it posts once its frame is set, while the main actor is free:
+    /// a run of the main run loop from it would hold up other tests' work on it.
+    static func settle() async {
+        try? await Task.sleep(for: .milliseconds(50))
     }
 }
 
@@ -1148,38 +1149,38 @@ struct QueueHeightTests {
     /// queued, the queue tells its height: the header's and its rows', all of them, or
     /// `maxVisibleRows` of them.
     @Test
-    func tellsTheHeightOfItsRows() {
-        let three = Self.queueHeight(listing: 3)
-        let row = Self.queueHeight(listing: 4) - three
+    func tellsTheHeightOfItsRows() async {
+        let three = await Self.queueHeight(listing: 3)
+        let row = await Self.queueHeight(listing: 4) - three
         let header = three - 3 * row
         #expect(row > 20 && row < 50)
         #expect(header >= ArchiveView.minimumHeaderHeight)
         // Taller than the window, most of the rows aren't laid out.
-        #expect(Self.queueHeight(listing: 20) == header + 20 * row)
-        #expect(Self.queueHeight(listing: 40) == header + 20 * row)
+        #expect(await Self.queueHeight(listing: 20) == header + 20 * row)
+        #expect(await Self.queueHeight(listing: 40) == header + 20 * row)
     }
 
     /// The header above the list is its minimum height while what it shows fits, grows to fit
     /// what doesn't, and takes no room while it shows nothing.
     @Test
-    func fitsTheHeaderToWhatItShows() {
-        let row = Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
+    func fitsTheHeaderToWhatItShows() async {
+        let row = await Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
         // That all is done.
-        #expect(Self.queueHeight(Self.done(3)) == ArchiveView.minimumHeaderHeight + 3 * row)
+        #expect(await Self.queueHeight(Self.done(3)) == ArchiveView.minimumHeaderHeight + 3 * row)
         // What's extracting, its progress, and how many more are extracting and waiting.
-        #expect(Self.queueHeight(listing: 3) - 3 * row > ArchiveView.minimumHeaderHeight)
+        #expect(await Self.queueHeight(listing: 3) - 3 * row > ArchiveView.minimumHeaderHeight)
         // Archives done, and some failed.
         let failed = [ArchiveItem(url: URL(fileURLWithPath: "/tmp/bad.zip"), status: .error("Corrupted"))]
-        #expect(Self.queueHeight(Self.done(2) + failed) == 3 * row)
+        #expect(await Self.queueHeight(Self.done(2) + failed) == 3 * row)
     }
 
     /// As the last archive extracting fails, the others done, the header shows nothing, and
     /// takes no room.
     @Test
-    func dropsTheHeaderAsItEmpties() {
-        let row = Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
+    func dropsTheHeaderAsItEmpties() async {
+        let row = await Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
         let current = ArchiveItem(url: URL(fileURLWithPath: "/tmp/current.zip"), status: .extracting, progress: 0.5)
-        let height = Self.queueHeight([current] + Self.done(2)) { state in
+        let height = await Self.queueHeight([current] + Self.done(2)) { state in
             #expect(state.items[0].id == current.id)
             state.items[0].status = .error("Corrupted")
         }
@@ -1193,14 +1194,16 @@ struct QueueHeightTests {
     }
 
     /// The height the view tells for an archive extracting, and `listing` more waiting below it.
-    static func queueHeight(listing: Int) -> CGFloat {
-        queueHeight(
+    static func queueHeight(listing: Int) async -> CGFloat {
+        await queueHeight(
             [ArchiveItem(url: URL(fileURLWithPath: "/tmp/current.zip"), status: .extracting, progress: 0.5)]
                 + (1...listing).map { ArchiveItem(url: URL(fileURLWithPath: "/tmp/\($0).zip"), status: .pending) })
     }
 
     /// The height the view tells for `items`, after `change`, if any, once it's told one before.
-    static func queueHeight(_ items: [ArchiveItem], then change: ((ArchivesState) -> Void)? = nil) -> CGFloat {
+    static func queueHeight(
+        _ items: [ArchiveItem], then change: ((ArchivesState) -> Void)? = nil
+    ) async -> CGFloat {
         final class Told { var height: CGFloat = 0 }
         let told = Told()
         let state = ArchivesState()
@@ -1212,18 +1215,20 @@ struct QueueHeightTests {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
         defer { window.orderOut(nil) }
-        // Until it's told the rows' height, and then a little longer, for any change after.
-        func settle() {
+        // Until it's told the rows' height, and then a little longer, for any change after, while
+        // the main actor is free: a run of the main run loop from it would hold up other tests'
+        // work on it.
+        func settle() async {
             var settled = 0
             for _ in 0..<100 where settled < 5 {
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+                try? await Task.sleep(for: .milliseconds(20))
                 if told.height > 0 { settled += 1 }
             }
         }
-        settle()
+        await settle()
         if let change {
             change(state)
-            settle()
+            await settle()
         }
         return told.height
     }
@@ -1267,17 +1272,17 @@ struct ArchivePickerTests {
     }
 
     @Test
-    func showsOnePanelForADoubleClick() throws {
+    func showsOnePanelForADoubleClick() async throws {
         let picker = ArchivePicker()
         var chosen: [URL]?
         picker.choose { chosen = $0 }
         picker.choose { chosen = $0 }
-        try #require(Self.wait { !Self.panels.isEmpty })
+        try #require(await Self.wait { !Self.panels.isEmpty })
         #expect(Self.panels.count == 1)
         #expect(picker.isChoosing)
 
         Self.panels.first?.cancel(nil)
-        #expect(Self.wait { !picker.isChoosing })
+        #expect(await Self.wait { !picker.isChoosing })
         #expect(chosen == nil)
     }
 
@@ -1292,14 +1297,15 @@ struct ArchivePickerTests {
         return folder
     }
 
-    /// Whether `condition` holds within 5 seconds, while the main run loop runs.
-    static func wait(for condition: () -> Bool) -> Bool {
-        let deadline = Date(timeIntervalSinceNow: 5)
-        while !condition() {
-            guard Date() < deadline else { return false }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    /// Whether `condition` holds within 5 seconds, while the main actor is free: a run of the
+    /// main run loop from it would hold up other tests' work on it.
+    static func wait(for condition: () -> Bool) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while !condition(), clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
         }
-        return true
+        return condition()
     }
 }
 

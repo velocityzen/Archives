@@ -3,8 +3,9 @@ import SwiftUI
 struct ArchiveView: View {
     /// The most rows of the queue that show at once: more scroll.
     static let maxVisibleRows = 20
-    /// The height of the header above the queue's list: what's extracting, or that all is done.
-    static let headerHeight: CGFloat = 100
+    /// The least height of the header above the queue's list, which shows what's extracting, or
+    /// that all is done: it grows to fit what it shows.
+    static let minimumHeaderHeight: CGFloat = 50
     /// The height of the window's title bar, which the view reaches under.
     static let titleBarHeight: CGFloat = 32
 
@@ -14,6 +15,9 @@ struct ArchiveView: View {
     var onQueueHeight: (CGFloat) -> Void = { _ in }
     @State private var isTargeted = false
     @State private var picker = ArchivePicker()
+    /// The height of the header above the list, measured: none, with archives done and some
+    /// failed, as it shows nothing.
+    @State private var headerHeight = ArchiveView.minimumHeaderHeight
     /// The height of a row of the list with its divider, measured: they're all as high.
     @State private var rowHeight: CGFloat = 0
     /// The row measured for `rowHeight`, which never shows.
@@ -92,7 +96,7 @@ struct ArchiveView: View {
     /// The height the queue takes below the title bar: the header's, and the list's below it.
     private var queueHeight: CGFloat {
         guard state.hasMultiple else { return MainWindow.minimumSize.height }
-        return Self.headerHeight + Self.listHeight(rows: listedItems.count, rowHeight: rowHeight)
+        return headerHeight + Self.listHeight(rows: listedItems.count, rowHeight: rowHeight)
     }
 
     /// The height the view takes where it isn't given one, as in previews: the window's as it
@@ -130,9 +134,19 @@ struct ArchiveView: View {
 
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: state.hasMultiple ? Self.headerHeight : .infinity)
-            // Its full height, before the list takes what's left.
-            .layoutPriority(1)
+            // Above the list, as tall as what it shows, and no less than its minimum. Alone, as
+            // tall as the window.
+            .padding(.vertical, state.hasMultiple ? 4 : 0)
+            .frame(
+                maxWidth: .infinity, minHeight: state.hasMultiple ? Self.minimumHeaderHeight : nil,
+                maxHeight: state.hasMultiple ? nil : .infinity
+            )
+            .fixedSize(horizontal: false, vertical: state.hasMultiple)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { height in
+                headerHeight = height
+            }
 
             if state.hasMultiple {
                 ScrollView {
@@ -169,13 +183,15 @@ struct ArchiveView: View {
     }
 
     private func currentItemView(_ item: ArchiveItem) -> some View {
-        VStack(spacing: 8) {
+        // Closer together above the list, where the header is shorter.
+        VStack(spacing: state.hasMultiple ? 4 : 8) {
             Text("Extracting \(item.filename)")
                 .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             progressBar(item.progress)
+                .controlSize(state.hasMultiple ? .small : .regular)
                 .frame(maxWidth: 220)
 
             if let others = othersCaption {

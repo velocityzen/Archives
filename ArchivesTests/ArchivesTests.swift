@@ -1150,21 +1150,61 @@ struct QueueHeightTests {
     @Test
     func tellsTheHeightOfItsRows() {
         let three = Self.queueHeight(listing: 3)
-        let row = (three - ArchiveView.headerHeight) / 3
+        let row = Self.queueHeight(listing: 4) - three
+        let header = three - 3 * row
         #expect(row > 20 && row < 50)
+        #expect(header >= ArchiveView.minimumHeaderHeight)
         // Taller than the window, most of the rows aren't laid out.
-        #expect(Self.queueHeight(listing: 20) == ArchiveView.headerHeight + 20 * row)
-        #expect(Self.queueHeight(listing: 40) == ArchiveView.headerHeight + 20 * row)
+        #expect(Self.queueHeight(listing: 20) == header + 20 * row)
+        #expect(Self.queueHeight(listing: 40) == header + 20 * row)
+    }
+
+    /// The header above the list is its minimum height while what it shows fits, grows to fit
+    /// what doesn't, and takes no room while it shows nothing.
+    @Test
+    func fitsTheHeaderToWhatItShows() {
+        let row = Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
+        // That all is done.
+        #expect(Self.queueHeight(Self.done(3)) == ArchiveView.minimumHeaderHeight + 3 * row)
+        // What's extracting, its progress, and how many more are extracting and waiting.
+        #expect(Self.queueHeight(listing: 3) - 3 * row > ArchiveView.minimumHeaderHeight)
+        // Archives done, and some failed.
+        let failed = [ArchiveItem(url: URL(fileURLWithPath: "/tmp/bad.zip"), status: .error("Corrupted"))]
+        #expect(Self.queueHeight(Self.done(2) + failed) == 3 * row)
+    }
+
+    /// As the last archive extracting fails, the others done, the header shows nothing, and
+    /// takes no room.
+    @Test
+    func dropsTheHeaderAsItEmpties() {
+        let row = Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
+        let current = ArchiveItem(url: URL(fileURLWithPath: "/tmp/current.zip"), status: .extracting, progress: 0.5)
+        let height = Self.queueHeight([current] + Self.done(2)) { state in
+            #expect(state.items[0].id == current.id)
+            state.items[0].status = .error("Corrupted")
+        }
+        #expect(height == 3 * row)
+    }
+
+    static func done(_ count: Int) -> [ArchiveItem] {
+        (1...count).map {
+            ArchiveItem(url: URL(fileURLWithPath: "/tmp/\($0).zip"), status: .success(destination: "/tmp/\($0)"))
+        }
     }
 
     /// The height the view tells for an archive extracting, and `listing` more waiting below it.
     static func queueHeight(listing: Int) -> CGFloat {
+        queueHeight(
+            [ArchiveItem(url: URL(fileURLWithPath: "/tmp/current.zip"), status: .extracting, progress: 0.5)]
+                + (1...listing).map { ArchiveItem(url: URL(fileURLWithPath: "/tmp/\($0).zip"), status: .pending) })
+    }
+
+    /// The height the view tells for `items`, after `change`, if any, once it's told one before.
+    static func queueHeight(_ items: [ArchiveItem], then change: ((ArchivesState) -> Void)? = nil) -> CGFloat {
         final class Told { var height: CGFloat = 0 }
         let told = Told()
         let state = ArchivesState()
-        state.items =
-            [ArchiveItem(url: URL(fileURLWithPath: "/tmp/current.zip"), status: .extracting, progress: 0.5)]
-            + (1...listing).map { ArchiveItem(url: URL(fileURLWithPath: "/tmp/\($0).zip"), status: .pending) }
+        state.items = items
         let view = ArchiveView(state: state, updates: Updates(starting: false)) { told.height = $0 }
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: MainWindow.minimumSize),
@@ -1173,10 +1213,17 @@ struct QueueHeightTests {
         window.contentView = NSHostingView(rootView: view)
         defer { window.orderOut(nil) }
         // Until it's told the rows' height, and then a little longer, for any change after.
-        var settled = 0
-        for _ in 0..<100 where settled < 5 {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-            if told.height > ArchiveView.headerHeight { settled += 1 }
+        func settle() {
+            var settled = 0
+            for _ in 0..<100 where settled < 5 {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+                if told.height > 0 { settled += 1 }
+            }
+        }
+        settle()
+        if let change {
+            change(state)
+            settle()
         }
         return told.height
     }

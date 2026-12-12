@@ -2,6 +2,10 @@
 
 import PackageDescription
 
+/// Built as fp-swift and fp-swift-bracket are: in Swift 6, with a nonisolated async function
+/// running on its caller's actor.
+let swiftSettings: [SwiftSetting] = [.enableUpcomingFeature("NonisolatedNonsendingByDefault")]
+
 let package = Package(
     name: "ArchiveKit",
     platforms: [.macOS("27.0")],
@@ -24,12 +28,14 @@ let package = Package(
                 "CArchive",
                 .product(name: "FP", package: "fp-swift"),
                 .product(name: "FPBracket", package: "fp-swift-bracket"),
-            ]
+            ],
+            swiftSettings: swiftSettings
         ),
         // The tests' helper, which extracts in a process of its own, as the app does.
         .executableTarget(
             name: "ArchiveKitHelper",
-            dependencies: ["ArchiveKit"]
+            dependencies: ["ArchiveKit"],
+            swiftSettings: swiftSettings
         ),
         .testTarget(
             name: "ArchiveKitTests",
@@ -41,7 +47,9 @@ let package = Package(
                 .product(name: "FPBracket", package: "fp-swift-bracket"),
                 .product(name: "HegelTesting", package: "hegel-swift"),
             ],
-            resources: [.copy("Fixtures")]
+            resources: [.copy("Fixtures")],
+            swiftSettings: swiftSettings
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v6]
 )

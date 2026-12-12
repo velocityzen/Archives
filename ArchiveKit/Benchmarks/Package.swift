@@ -2,6 +2,10 @@
 
 import PackageDescription
 
+/// Built as ArchiveKit is: in Swift 6, with a nonisolated async function running on its
+/// caller's actor.
+let swiftSettings: [SwiftSetting] = [.enableUpcomingFeature("NonisolatedNonsendingByDefault")]
+
 // A separate package, so ArchiveKit itself never depends on the benchmark package: run
 // `swift package benchmark` from this directory.
 let package = Package(
@@ -19,12 +23,14 @@ let package = Package(
                 .product(name: "ArchiveKit", package: "ArchiveKit"),
                 .product(name: "CArchive", package: "ArchiveKit"),
                 .product(name: "Benchmark", package: "benchmark"),
-            ]
+            ],
+            swiftSettings: swiftSettings
         ),
         // The helper ProcessBenchmarks extracts in, as the app extracts in itself.
         .executableTarget(
             name: "ExtractionHelper",
-            dependencies: [.product(name: "ArchiveKit", package: "ArchiveKit")]
+            dependencies: [.product(name: "ArchiveKit", package: "ArchiveKit")],
+            swiftSettings: swiftSettings
         ),
     ],
     swiftLanguageModes: [.v6]
@@ -43,6 +49,7 @@ for suite in ["ShapeBenchmarks", "FormatBenchmarks", "ProcessBenchmarks"] {
             ]
                 + (suite == "ProcessBenchmarks" ? ["ExtractionHelper"] : []),
             path: "Benchmarks/\(suite)",
+            swiftSettings: swiftSettings,
             plugins: [
                 .plugin(name: "BenchmarkPlugin", package: "benchmark")
             ]

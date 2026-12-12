@@ -1,10 +1,10 @@
 # Archives
 
-A lightweight macOS app for extracting archives. Drop files onto the window or double-click to extract.
+Archives is a macOS app that extracts archives. To extract an archive, drop it on the window or double-click it.
 
 ## Download
 
-[Latest DMG from GitHub releases pages](https://github.com/velocityzen/Archives/releases/latest/download/Archives.dmg)
+Download the [latest DMG from the GitHub releases page](https://github.com/velocityzen/Archives/releases/latest/download/Archives.dmg).
 
 ## Supported Formats
 
@@ -20,41 +20,51 @@ A lightweight macOS app for extracting archives. Drop files onto the window or d
 | Gzip | `.gz` |
 | Bzip2 | `.bz2` |
 
-Every format is extracted by ArchiveKit, with the libarchive macOS ships: nothing needs to be installed. An archive holding several items goes into a new folder beside it, named as the archive without its extension. A single folder goes beside the archive as it is, and so does a single file, unless "New folder for a single file" is on in Settings. What's extracted from a downloaded, quarantined archive is quarantined too, so Gatekeeper checks it, and an entry that would be written outside the folder it's extracted into, through `..` or a symlink, ends the extraction.
+ArchiveKit (the Swift package in `ArchiveKit/`) extracts all formats. It uses the libarchive library that macOS includes, so you do not install anything.
 
-A .gz's data is checked against the CRC at its end, which libarchive doesn't check, and one that doesn't match it fails, as gunzip fails it. A .tar.gz's isn't checked, nor that of a .gz of several members, as `cat` joins them: the CRC at its end is only its last member's. A damaged one of those can extract as a success, as it does with `tar`.
+If an archive holds several items, Archives extracts them into a new folder next to the archive. The folder has the name of the archive without its extension. If an archive holds a single folder, Archives puts that folder next to the archive, with no new folder around it. A single file also goes next to the archive, unless "New folder for a single file" is on in Settings.
 
-Archives dropped together extract at the same time, up to one fewer than the Mac's cores. Each extracts in a process of its own, the app's own executable started to extract, which is ended if it stops making progress. libarchive sets the umask of the process it runs in to 0 and back, so the app's own umask is never touched.
+Quarantine is the macOS flag that makes Gatekeeper examine a downloaded file. If an archive is quarantined, Archives also quarantines each item that it extracts from it. An entry (one item in an archive) can try to write outside the destination folder through `..` or a symlink. If an entry does this, the extraction stops.
+
+A `.gz` file ends with a CRC, a checksum of its data. libarchive does not compare the data with this CRC, but ArchiveKit does. If they do not match, the extraction fails, as it does with `gunzip`.
+
+ArchiveKit does not compare the CRC of a `.tar.gz` file. It also does not compare the CRC of a `.gz` file with several members (compressed parts), which `cat` makes when it joins `.gz` files. The CRC at the end of such a file applies only to its last member. Thus a damaged file of these two types can extract without an error, as it does with `tar`.
+
+If you drop several archives together, Archives extracts them at the same time. The number of extractions at one time is at most the number of cores in the Mac, minus one. Each archive extracts in a separate helper process, which is the executable of the app itself, started to extract. If a helper process stops making progress, Archives ends it.
+
+The umask is the mask that sets the default permissions of new files in a process. libarchive sets the umask of its process to 0 and then back. Because libarchive runs in the helper process, the umask of the app never changes.
 
 ## Building
 
-Archives needs macOS 27 and Xcode 27. Open `Archives.xcodeproj` in Xcode and build. ArchiveKit, in `ArchiveKit/`, is a Swift package with tests of its own:
+To build Archives, you need macOS 27 and Xcode 27. Open `Archives.xcodeproj` in Xcode. Then build the `Archives` scheme.
+
+ArchiveKit has its own tests. To run them, run this command in the root folder of the repository:
 
 ```bash
 swift test --package-path ArchiveKit
 ```
 
-They run in the test process by default. To run them all through a helper process, as the app extracts:
+By default, the tests run in the test process. To run all of them through a helper process, as the app does, set `ARCHIVEKIT_TESTS_IN_HELPER`:
 
 ```bash
 ARCHIVEKIT_TESTS_IN_HELPER=1 swift test --package-path ArchiveKit
 ```
 
-Benchmarks are in `ArchiveKit/Benchmarks`, a package of their own. They measure extracting archives of each shape and format, in process and in a helper, next to libarchive extracting on its own and to `tar`. Run them from that folder:
+The benchmarks are in `ArchiveKit/Benchmarks`, which is a separate Swift package. They measure how ArchiveKit extracts archives of each shape and format, in the benchmark process and in a helper process. For comparison, they also measure libarchive alone and `tar`. To run them, run this command in the `ArchiveKit/Benchmarks` folder:
 
 ```bash
 swift package benchmark
 ```
 
-CI compares every change with the commit before it, and fails when an allocation, ARC or system call count gets worse. [ArchiveKit/Benchmarks/README.md](ArchiveKit/Benchmarks/README.md) says how to compare before and after a change, and how to find where the time goes.
+CI (the GitHub Actions workflows of this repository) compares the benchmarks of each change with those of the commit before it. CI fails if a count of allocations, ARC operations (retains and releases), or system calls becomes worse. [ArchiveKit/Benchmarks/README.md](ArchiveKit/Benchmarks/README.md) tells you how to compare the benchmarks before and after a change. It also tells you how to find where the time goes.
 
 ## Adding New File Formats
 
-A format libarchive reads needs its extensions, its content type and an `Info.plist` entry.
+You can add a format that libarchive reads. You need the extensions of the format and its content type (the uniform type identifier that macOS uses for a file type). Then do the two steps below.
 
 ### 1. Add it to `ArchiveFormat`
 
-In `ArchiveKit/Sources/ArchiveKit/ArchiveFormat.swift`, add the format and put it in `all`:
+In `ArchiveKit/Sources/ArchiveKit/ArchiveFormat.swift`, add the format. Then add it to `all`:
 
 ```swift
 public static let myFormat = ArchiveFormat(
@@ -66,11 +76,11 @@ public static let myFormat = ArchiveFormat(
 )
 ```
 
-A file's format is the one with the longest extension it ends with, so `.tar.gz` is a gzipped tar, not a gzipped file.
+ArchiveKit gives a file the format with the longest extension that matches the end of its name. Thus a `.tar.gz` file is a tar archive compressed with gzip, not a single compressed file.
 
 ### 2. Update `Info.plist`
 
-Add a document type entry. The app's tests check that `Info.plist` opens the content types of exactly the formats in `ArchiveFormat.all`, with their extensions:
+Add a document type entry for the format to `Info.plist`. The tests of the app make sure that `Info.plist` opens the content types of the formats in `ArchiveFormat.all`, and no other content types. They also compare the extensions.
 
 ```xml
 <dict>
@@ -87,7 +97,7 @@ Add a document type entry. The app's tests check that `Info.plist` opens the con
 </dict>
 ```
 
-If the UTI is not a system-defined type, add a `UTImportedTypeDeclarations` entry:
+If macOS does not define the content type, also add a `UTImportedTypeDeclarations` entry:
 
 ```xml
 <dict>

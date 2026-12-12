@@ -1,58 +1,60 @@
 # Benchmarks
 
-Performance benchmarks for ArchiveKit, built on [ordo-one/benchmark](https://github.com/ordo-one/benchmark). They live in their own package so ArchiveKit never depends on the benchmark package.
+This package holds the performance benchmarks for ArchiveKit. They use the [ordo-one/benchmark](https://github.com/ordo-one/benchmark) package. The benchmarks are in a separate package so that ArchiveKit does not depend on the benchmark package.
 
-Every benchmark records the following, **per extraction**:
+Each benchmark records these metrics for each extraction:
 
-- wall clock time, and CPU time split into user and system
-- instructions and system calls
-- malloc count and bytes, and bytes not freed
-- object allocations, retains and releases
-- peak resident memory
+- Wall clock time, and CPU time divided into user time and system time
+- Instructions and system calls
+- Malloc count, malloc bytes, and bytes not freed
+- Object allocations, retains, and releases
+- Peak resident memory
 
-An extraction is mostly system calls, so the system call count and system time say as much about where its time goes as user time does.
+Most of the work of an extraction is system calls. Thus the system call count and the system time tell you as much about where the time goes as the user time does.
 
-Each sample extracts one archive into a new, empty folder. Making that folder and removing what was extracted aren't measured. Archives are written with libarchive the first time a benchmark needs them, and kept in the temporary folder, in `ArchiveKitBenchmarks-corpus-<version>`, for later runs. A shape always writes the same archive.
+Each sample (one measured run) extracts one archive into a new, empty folder. The benchmarks do not measure the time to make that folder or to remove the extracted items. libarchive writes each archive the first time that a benchmark needs it. The archive then stays in `ArchiveKitBenchmarks-corpus-<version>` in the temporary folder, for later runs. A shape (the tree of files and folders that an archive holds) always gives the same archive.
 
 ## Suites
 
 | Target | Covers |
 | --- | --- |
-| `ShapeBenchmarks` | Each shape of tree from a tar, in this process: 100 and 1,000 small files, one 64 MiB file, 64 nested folders, files under paths past PATH_MAX, hard links, empty folders, and a quarantined archive |
-| `FormatBenchmarks` | The same tree in tar, tar.gz, tar.bz2, tar.xz, zip and 7z, and one 16 MiB file as .gz and .bz2 |
-| `ProcessBenchmarks` | Extracting in a helper process, as the app does, for one file, 1,000 files, 1,000 quarantined files and one 64 MiB file |
+| `ShapeBenchmarks` | Each shape, extracted from a tar archive in the benchmark process: 100 and 1,000 small files, one 64 MiB file, 64 nested folders, files with paths longer than PATH_MAX, hard links, empty folders, and a quarantined archive |
+| `FormatBenchmarks` | The same tree as tar, tar.gz, tar.bz2, tar.xz, zip, and 7z archives, and one 16 MiB file as .gz and .bz2 |
+| `ProcessBenchmarks` | Extraction in a helper process, as the app does it, of one file, 1,000 files, 1,000 quarantined files, and one 64 MiB file |
 
-Entries marked `(baseline)` do the same job another way. The gap between a baseline and the benchmark next to it is what an optimization can win back.
+A benchmark with `(baseline)` in its name is a reference benchmark. It does the same job as the benchmark next to it, in a different way. The difference between the two shows how much an optimization can win back.
 
-- `libarchive (baseline)` extracts with libarchive alone. It runs the loop libarchive's own `archive_read_extract` runs, with the options ArchiveKit gives its writer. ArchiveKit's own work is left out: checking each entry's path, making hard links itself, quarantining, and finishing folders.
-- `libarchive without checks (baseline)` gives the writer only times and modes. It doesn't check for symlinks on the way to each entry, or for macOS metadata. The gap between the two libarchive baselines is what libarchive's checks cost.
-- `libarchive and setxattr (baseline)` quarantines what libarchive wrote by setting the attribute on each full path. That's the simplest way to do it, though it can't reach a path past PATH_MAX.
-- `in process (baseline)` is ArchiveKit in the benchmark's own process. The gap to `helper` is what starting a helper and hearing from it costs.
-- `tar (baseline)` runs macOS's `tar`, bsdtar, which is libarchive in a process of its own.
+- `libarchive (baseline)` extracts with libarchive only. It runs the same loop as `archive_read_extract` in libarchive, with the options that ArchiveKit gives its writer. It leaves out the work that ArchiveKit does itself. ArchiveKit examines the path of each entry, makes hard links with its own code, and quarantines items. At the end, it sets the mode and times of each folder.
+- `libarchive without checks (baseline)` gives the writer only the options for times and modes. The writer does not look for symlinks on the path to each entry, or for macOS metadata. The difference between the two libarchive reference benchmarks is the cost of these two steps in libarchive.
+- `libarchive and setxattr (baseline)` quarantines the items that libarchive wrote. It sets the quarantine attribute on the full path of each item. This is the simplest method, but it cannot reach a path longer than PATH_MAX.
+- `in process (baseline)` runs ArchiveKit in the benchmark process. The difference from `helper` is the cost of starting a helper process and reading its messages.
+- `tar (baseline)` runs the macOS `tar` command, which is bsdtar. bsdtar is libarchive in a separate process.
 
-RAR isn't benchmarked, because libarchive can't write it.
+There is no RAR benchmark, because libarchive cannot write RAR archives.
 
 ## Running
 
-Requires Swift 6.4 or later and macOS 27. Malloc statistics come from the benchmark package's malloc interposer, so there is nothing to install.
+The benchmarks need Swift 6.4 or later and macOS 27. The malloc statistics come from the malloc interposer (a library that intercepts calls to malloc) of the benchmark package. Thus you do not install anything.
 
-Run everything from this directory:
+Run each command in this file in the `ArchiveKit/Benchmarks` folder. To run all the benchmarks:
 
 ```bash
 swift package benchmark
 ```
 
-Run one suite, or the benchmarks whose names match a regular expression. The expression must match the whole name without its `(n: …)` or `(format: …)` tags, so a filter selects every size or format of a benchmark:
+To run one suite, give its target:
 
 ```bash
 swift package benchmark --target ShapeBenchmarks
 ```
 
+To run the benchmarks whose names match a regular expression, give `--filter`. The expression must match the whole name, without its `(n: …)` or `(format: …)` tag. Thus a filter selects all the sizes or formats of a benchmark:
+
 ```bash
 swift package benchmark --filter "files.*"
 ```
 
-List the benchmarks without running them:
+To list the benchmarks without running them:
 
 ```bash
 swift package benchmark list
@@ -60,53 +62,62 @@ swift package benchmark list
 
 ## Comparing before and after a change
 
-Record a baseline, make the change, then compare the new code against it:
+A baseline is a recorded set of benchmark results. To compare a change with the code before it:
 
-```bash
-swift package --allow-writing-to-package-directory benchmark baseline update main
-```
+1. Before you change the code, record a baseline named `main`:
 
-```bash
-swift package benchmark baseline compare main
-```
+   ```bash
+   swift package --allow-writing-to-package-directory benchmark baseline update main
+   ```
 
-Baselines are saved in `.benchmarkBaselines/`, which is not committed: they are only comparable on the machine that recorded them.
+2. Make the change.
+3. Compare the new code with the `main` baseline:
 
-Malloc, object-allocation, ARC and system call counts are the same on every run of the same extraction, so they are the numbers to watch first. Times move with the machine's load and its disk, so close other work before comparing them.
+   ```bash
+   swift package benchmark baseline compare main
+   ```
 
-Times include the benchmark package's own overhead: its malloc and ARC hooks, and its threads. Extracting 1,000 files took about 35% longer here than the same libarchive loop in a plain C program. Compare a benchmark with the baseline next to it, which pays the same overhead, not with times measured some other way.
+The benchmark package saves baselines in `.benchmarkBaselines/`. This folder is not committed, because a baseline is comparable only on the machine that recorded it.
 
-`baseline check` fails only when one of those five counts gets worse at the median. An allocation, retain or release count fails when it grows by more than 2%. System calls fail when they grow by more than 50, because the benchmark's own threads make some calls for as long as an extraction runs. Times and the other metrics are reported by `compare`, but never fail a check. The tolerances are `checkedTolerance` and `syscallAllowance` in [BenchmarkSupport.swift](Sources/BenchmarkSupport/BenchmarkSupport.swift).
+The counts of mallocs, object allocations, ARC operations (retains and releases), and system calls are the same on each run of the same extraction. Thus look at these counts first. The times change with the load on the machine and with its disk. Before you compare times, stop other work on the machine.
 
-Some counts aren't checked: those of extracting in a helper, and those of running `tar`. Their counts in this process move with how many reads the helper's messages arrive in.
+The times include the overhead of the benchmark package: its malloc hooks, its ARC hooks, and its threads. In the benchmarks, the extraction of 1,000 files took about 35% longer than the same libarchive loop in a plain C program. Thus compare a benchmark with the reference benchmark next to it, because both have the same overhead. Do not compare it with times that you measured in a different way.
+
+To find out if a count became worse than in the `main` baseline, run:
 
 ```bash
 swift package benchmark baseline check main
 ```
 
+`baseline check` looks only at five counts: mallocs, object allocations, retains, releases, and system calls. It fails if one of them becomes worse at the median. It fails if an allocation, retain, or release count increases by more than 2%. It also fails if the system call count increases by more than 50 calls. This threshold is larger, because the threads of the benchmark package make some calls while an extraction runs.
+
+`baseline compare` shows the times and the other metrics, but they never make `baseline check` fail. The thresholds are `checkedTolerance` and `syscallAllowance` in [BenchmarkSupport.swift](Sources/BenchmarkSupport/BenchmarkSupport.swift).
+
+`baseline check` does not compare the counts of two types of benchmark: extraction in a helper process, and `tar`. In these benchmarks, the counts in the benchmark process change with the number of reads that the messages from the helper arrive in.
+
 ## Continuous integration
 
-The [Benchmarks workflow](../../.github/workflows/benchmarks.yml) runs on every pull request, against its base branch, and on every push to `main`, against the commit it was pushed on top of. The job summary lists every metric's change. The job fails when an allocation, ARC or system call count regresses, and the job log shows every count that crossed its threshold. An improvement passes.
+The [Benchmarks workflow](../../.github/workflows/benchmarks.yml) runs on each pull request and on each push to `main`. For a pull request, it compares the benchmarks with those of its base branch. For a push, it compares them with those of the commit before the push. The job summary shows the change in each metric.
 
-`baseline check base head` builds nothing: it compares two recorded baselines and takes its thresholds from the base one. So a change to the thresholds or the tolerance applies from the commit after it, and the commit that makes it is still checked against the old ones.
+The job fails if a count of allocations, ARC operations, or system calls becomes worse. The job log then shows each count that went past its threshold. An improvement passes.
 
-## Finding where allocations come from
+`baseline check base head` builds no code. It compares two recorded baselines and takes its thresholds from the `base` baseline. Thus a change to a threshold, for example to `checkedTolerance`, applies from the next commit. CI compares the commit that makes the change with the old thresholds.
 
-Print the call stacks behind each benchmark's allocations, most frequent first:
+## Profiling
+
+To print the call stacks that make the allocations in each benchmark, with the most frequent first, run:
 
 ```bash
 swift package benchmark --target ShapeBenchmarks --filter "files" --allocation-stacks
 ```
 
-## Profiling
-
-Each suite is an ordinary executable that runs all of its benchmarks when launched on its own, so it can be profiled in Instruments or debugged in lldb:
+Each suite is an ordinary executable. When you start it on its own, it runs all its benchmarks. Thus you can profile it in Instruments or debug it in lldb. To build a suite, run:
 
 ```bash
 swift build -c release --product ShapeBenchmarks
 ```
 
-To see where an extraction's time goes, record a time profile of one suite with its benchmarks filtered, and read the heaviest frames:
+To see where the time of an extraction goes, record a time profile of one suite. Give `--filter` to select its benchmarks. Then read the heaviest frames (the functions with the most samples):
 
 ```bash
 xcrun xctrace record --template "Time Profiler" --output shapes.trace --launch -- "$(swift build -c release --show-bin-path)/ShapeBenchmarks" --filter "files"

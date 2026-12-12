@@ -1,14 +1,14 @@
 # Fixtures
 
-These archives come from libarchive's own test suite, at v3.7.4, the version macOS ships:
-`libarchive/test/test_read_format_*`, decoded from the `.uu` files they're kept as there. They
-are libarchive's, under its BSD 2-clause license, in `Sources/CArchive/COPYING`.
+These archives come from the test suite of libarchive v3.7.4, which is the version that macOS includes. They are the `libarchive/test/test_read_format_*` files, decoded from the `.uu` files that libarchive keeps them in. The archives belong to libarchive. Their license is the BSD 2-clause license of libarchive, in `Sources/CArchive/COPYING`.
 
-They hold what nothing on a Mac writes: RAR 4 and 5, 7-Zip with every codec and filter, archives
-encrypted in each way a format allows, and archives made to break a reader. FixtureTests checks
-the ones with known contents, and that every one extracts as macOS's `tar` extracts it.
+The archives contain data that no tool on a Mac writes:
 
-`test_read_format_rar5_bad_window_sz_in_mltarc_file.rar` is left out of that comparison: macOS's
-`tar` never finishes it, skipping each of the entries with no name libarchive reads from it,
-of which there's always another. ArchiveKit stops at the first it can't read, and
-FixtureTests checks that it fails as unreadable.
+- RAR 4 and RAR 5 archives
+- 7-Zip archives with each codec and filter
+- Archives encrypted in each way that their format permits
+- Archives made to break a reader
+
+FixtureTests makes sure that the archives with known contents extract to those contents. It also makes sure that ArchiveKit extracts each archive as macOS `tar` extracts it.
+
+FixtureTests does not compare `test_read_format_rar5_bad_window_sz_in_mltarc_file.rar` with `tar`, because macOS `tar` never finishes it. libarchive reads one entry with no name after another from this archive, without end, and `tar` skips each one. ArchiveKit stops at the first entry that it cannot read. FixtureTests makes sure that this extraction fails as unreadable.

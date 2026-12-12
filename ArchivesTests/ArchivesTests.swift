@@ -88,7 +88,8 @@ final class ExtractionTests {
 
     /// An archive named `name` holding `holding`, with a file named `marked` beside notes.txt
     /// when one's given, to tell its contents from another's.
-    func make(_ maker: Maker, named name: String, holding: Holding = .notesAndTodo, marked: String? = nil) throws -> URL {
+    func make(_ maker: Maker, named name: String, holding: Holding = .notesAndTodo, marked: String? = nil) throws -> URL
+    {
         let archive = folder.appendingPathComponent("\(name).\(maker.fileExtension)")
         let source = workspace.appendingPathComponent("source-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -102,14 +103,18 @@ final class ExtractionTests {
         }
         switch holding {
             case .notesAndTodo:
-                FileManager.default.createFile(atPath: source.appendingPathComponent("notes.txt").path, contents: contents)
-                FileManager.default.createFile(atPath: source.appendingPathComponent("todo.txt").path, contents: contents)
+                FileManager.default.createFile(
+                    atPath: source.appendingPathComponent("notes.txt").path, contents: contents)
+                FileManager.default.createFile(
+                    atPath: source.appendingPathComponent("todo.txt").path, contents: contents)
             case .folder(let name):
                 let inside = source.appendingPathComponent(name)
                 try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
-                FileManager.default.createFile(atPath: inside.appendingPathComponent("notes.txt").path, contents: contents)
+                FileManager.default.createFile(
+                    atPath: inside.appendingPathComponent("notes.txt").path, contents: contents)
             case .notes:
-                FileManager.default.createFile(atPath: source.appendingPathComponent("notes.txt").path, contents: contents)
+                FileManager.default.createFile(
+                    atPath: source.appendingPathComponent("notes.txt").path, contents: contents)
             case .nothing:
                 break
         }
@@ -282,10 +287,11 @@ final class ExtractionTests {
         #expect(first.lastPathComponent == "Photos 1")
         #expect(second.lastPathComponent == "Photos 2")
         #expect(third.lastPathComponent == "notes 1.txt")
-        #expect(try beside() == [
-            "Photos", "notes.txt", "Archive", "Photos.zip", "Archive.tar", "Notes.tar.gz",
-            "Photos 1", "Photos 2", "notes 1.txt",
-        ])
+        #expect(
+            try beside() == [
+                "Photos", "notes.txt", "Archive", "Photos.zip", "Archive.tar", "Notes.tar.gz",
+                "Photos 1", "Photos 2", "notes 1.txt",
+            ])
     }
 
     /// Archives with one name extracted at once each get a folder of their own, with only
@@ -295,7 +301,8 @@ final class ExtractionTests {
         var archives: [(URL, String)] = []
         for (index, maker) in Maker.writable.enumerated() {
             let marked = "only-\(index).txt"
-            let archive = singleFolders
+            let archive =
+                singleFolders
                 ? try make(maker, named: "Archive \(index)", holding: .folder("Photos"), marked: marked)
                 : try make(maker, named: "Photos", marked: marked)
             archives.append((archive, marked))
@@ -431,7 +438,8 @@ final class ExtractionTests {
         let source = workspace.appendingPathComponent("many")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         for index in 0..<500 {
-            FileManager.default.createFile(atPath: source.appendingPathComponent("\(index).txt").path, contents: contents)
+            FileManager.default.createFile(
+                atPath: source.appendingPathComponent("\(index).txt").path, contents: contents)
         }
         var archives: [URL] = []
         for index in 0..<8 {
@@ -591,7 +599,9 @@ struct QueueTests {
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: limit,
             extract: { url, _, _, _ in
-                running.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+                running.withLock {
+                    $0.now += 1; $0.most = max($0.most, $0.now)
+                }
                 try? await Task.sleep(for: .milliseconds(50))
                 running.withLock { $0.now -= 1 }
                 return .success(url.deletingPathExtension())

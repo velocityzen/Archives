@@ -14,8 +14,10 @@ struct SettingsView: View {
             } header: {
                 Text("Extraction")
             } footer: {
-                Text("An archive with several items extracts into a new folder beside it. A single folder goes beside it as it is.")
-                    .foregroundStyle(.secondary)
+                Text(
+                    "An archive with several items extracts into a new folder beside it. A single folder goes beside it as it is."
+                )
+                .foregroundStyle(.secondary)
             }
             Section("After successful extraction") {
                 Toggle("Move archive to Trash", isOn: $deleteAfterExtraction)

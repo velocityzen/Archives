@@ -45,10 +45,11 @@ public enum Libarchive {
             freelocale(locale)
         }
 
-        let root = realpath(destination.path, nil).map { path in
-            defer { free(path) }
-            return String(cString: path)
-        } ?? destination.path
+        let root =
+            realpath(destination.path, nil).map { path in
+                defer { free(path) }
+                return String(cString: path)
+            } ?? destination.path
 
         let reader = archive_read_new()!
         defer { archive_read_free(reader) }
@@ -133,7 +134,9 @@ public enum Libarchive {
         getxattr(source.path, "com.apple.quarantine", &quarantine, size, 0, 0)
 
         var written: [String] = []
-        if let failure = extract(source, as: format, into: destination, checks: .archiveKit, onEntry: { written.append($0) }) {
+        if let failure = extract(
+            source, as: format, into: destination, checks: .archiveKit, onEntry: { written.append($0) })
+        {
             return failure
         }
         for path in [destination.path] + written {

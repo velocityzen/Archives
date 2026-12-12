@@ -70,7 +70,8 @@ struct EntryPathProperties {
                     try tc.event("relative")
                     let parts = relative.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
                         .map { String($0) }
-                    #expect(parts.map(\.unicodeScalars).elementsEqual(kept.map(\.unicodeScalars)) { $0.elementsEqual($1) })
+                    #expect(
+                        parts.map(\.unicodeScalars).elementsEqual(kept.map(\.unicodeScalars)) { $0.elementsEqual($1) })
                     #expect(EntryPath.relative(relative) == .success(relative))
             }
         }

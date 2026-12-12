@@ -21,7 +21,8 @@ public enum EntryPath {
         var kept = 0
         var unsafe = false
         forEachComponent(of: bytes) { component in
-            if component.count == 2, component[component.startIndex] == dot, component[component.startIndex + 1] == dot {
+            if component.count == 2, component[component.startIndex] == dot, component[component.startIndex + 1] == dot
+            {
                 unsafe = true
             } else if !(component.count == 1 && component[component.startIndex] == dot) {
                 components += 1

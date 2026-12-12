@@ -50,7 +50,9 @@ struct ExtractionProperties {
                 isPastPathMax(entry.path, under: destination) || isPastPathMax(target, under: destination)
             {
                 try tc.event("a hard link to or from a path past PATH_MAX")
-                if [entry.path, target].contains(where: { destination.path.utf8.count + 1 + $0.utf8.count >= Int(PATH_MAX) }) {
+                if [entry.path, target].contains(where: {
+                    destination.path.utf8.count + 1 + $0.utf8.count >= Int(PATH_MAX)
+                }) {
                     try tc.event("a hard link to or from a path past PATH_MAX however it's written")
                 }
             }
@@ -106,7 +108,8 @@ struct ExtractionProperties {
                         }
                     case .hardlink(let target):
                         let link = Disk.identity(of: entry.path, under: sandbox.destination)
-                        #expect(link != nil && link == Disk.identity(of: target, under: sandbox.destination), "\(entry)")
+                        #expect(
+                            link != nil && link == Disk.identity(of: target, under: sandbox.destination), "\(entry)")
                     default:
                         break
                 }

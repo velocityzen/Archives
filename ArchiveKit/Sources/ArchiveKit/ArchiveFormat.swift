@@ -108,7 +108,8 @@ extension ArchiveFormat {
     /// The name a compressed file named `filename` is extracted as: `filename` without the
     /// format's extension it ends with. A name that would be empty, `.` or `..` stays as it is.
     public func outputName(forFilename filename: String) -> String {
-        let stripped = fileExtensions
+        let stripped =
+            fileExtensions
             .filter { filename.hasFileExtension($0) }
             .max { $0.count < $1.count }
             .map { String(filename.dropLast($0.count + 1)) }

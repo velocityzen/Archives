@@ -40,7 +40,8 @@ public enum Shape: Hashable, Sendable, CustomStringConvertible {
                     let folder = "folder-\(first / 50)"
                     return [Entry(path: folder, kind: .directory)]
                         + (first..<min(first + 50, count)).map { index in
-                            Entry(path: "\(folder)/file-\(index).txt", kind: .file(Content.text.bytes(size, seed: index)))
+                            Entry(
+                                path: "\(folder)/file-\(index).txt", kind: .file(Content.text.bytes(size, seed: index)))
                         }
                 }
 

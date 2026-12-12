@@ -4,6 +4,7 @@
     },
     "indentConditionalCompilationBlocks": false,
     "indentSwitchCaseLabels": true,
+    "lineLength": 120,
     "rules": {
         "AlwaysUseLowerCamelCase": false
     }

@@ -112,8 +112,9 @@ struct HostileArchiveTests {
 
         try await TestExtractor.extract(archive, as: .tar, into: sandbox.destination).get()
 
-        let mode = try FileManager.default.attributesOfItem(
-            atPath: sandbox.destination.appendingPathComponent("tool").path)[.posixPermissions] as? Int
+        let mode =
+            try FileManager.default.attributesOfItem(
+                atPath: sandbox.destination.appendingPathComponent("tool").path)[.posixPermissions] as? Int
         #expect(mode.map { $0 & 0o4000 } == 0)
         #expect(mode.map { $0 & 0o100 } == 0o100)
     }
@@ -149,7 +150,8 @@ struct ModeTests {
         try ArchiveWriter.write(
             [
                 Entry(path: "folder/first", kind: .file(Array("1".utf8))),
-                Entry(path: "folder", kind: .directory, modified: 315_619_200, permissions: 0o750, created: 283_996_800),
+                Entry(
+                    path: "folder", kind: .directory, modified: 315_619_200, permissions: 0o750, created: 283_996_800),
                 Entry(path: "folder/second", kind: .file(Array("2".utf8))),
             ],
             format: .paxFull, to: archive)
@@ -413,7 +415,9 @@ struct QuarantineTests {
         let items = Disk.items(under: sandbox.destination)
         #expect(items.contains(Item(path: path, kind: .file(contents: Array("deep".utf8), executable: false))))
         for item in items {
-            #expect(Disk.quarantine(of: item.path, under: sandbox.destination) == Array(Self.value.utf8), "\(item.path.count)")
+            #expect(
+                Disk.quarantine(of: item.path, under: sandbox.destination) == Array(Self.value.utf8),
+                "\(item.path.count)")
         }
     }
 
@@ -590,7 +594,10 @@ struct HardlinkTests {
             [Entry(path: "a", kind: .file(Array("a".utf8))), Entry(path: "a", kind: .hardlink("a"))], in: sandbox)
 
         #expect(result.failure == nil)
-        #expect(Disk.items(under: sandbox.destination) == [Item(path: "a", kind: .file(contents: Array("a".utf8), executable: false))])
+        #expect(
+            Disk.items(under: sandbox.destination) == [
+                Item(path: "a", kind: .file(contents: Array("a".utf8), executable: false))
+            ])
     }
 
     /// A hard link to a file reached through a symlink out of the destination, or at a path
@@ -624,7 +631,9 @@ struct HardlinkTests {
 
         #expect(result.failure == nil)
         expectLinked("link", "s", under: sandbox)
-        #expect(Disk.items(under: sandbox.destination).contains(Item(path: "link", kind: .symlink(target: sandbox.canary.path))))
+        #expect(
+            Disk.items(under: sandbox.destination).contains(
+                Item(path: "link", kind: .symlink(target: sandbox.canary.path))))
     }
 
     /// A hard link that carries data, as pax allows, writes it into the linked file, which
@@ -649,7 +658,9 @@ struct HardlinkTests {
         #expect(result.failure == nil)
         expectLinked("link", "a", under: sandbox)
         #expect(Disk.items(under: sandbox.destination) == Disk.items(under: byTar))
-        #expect(FileManager.default.contents(atPath: sandbox.destination.appendingPathComponent("a").path) == Data("fresh".utf8))
+        #expect(
+            FileManager.default.contents(atPath: sandbox.destination.appendingPathComponent("a").path)
+                == Data("fresh".utf8))
         #expect(Disk.mode(of: "a", under: sandbox.destination) == Disk.mode(of: "a", under: byTar))
         #expect(Disk.mode(of: "a", under: sandbox.destination) == 0o600 & ~Disk.umask())
         #expect(Disk.modificationTime(of: "a", under: sandbox.destination) == 1_200_000_000)

@@ -157,7 +157,8 @@ private struct Walk {
         onProgress()
         guard let status = listed ?? Status(of: name, in: folder) else {
             // Not there: it failed before it was written, or what it's in isn't a folder.
-            return errno == ENOENT || errno == ENOTDIR ? .success(()) : .failure(.unwritable(path: path(), errno: errno))
+            return errno == ENOENT || errno == ENOTDIR
+                ? .success(()) : .failure(.unwritable(path: path(), errno: errno))
         }
 
         // Only what is a folder: a later entry may have put something else in its place.
@@ -342,7 +343,8 @@ private enum Listing {
             var index = first[Self.hash(name)] ?? -1
             while index >= 0 {
                 let same = names[index].withUnsafeBytes { bytes in
-                    bytes.count - 1 == name.count && (name.count == 0 || memcmp(bytes.baseAddress!, name.baseAddress!, name.count) == 0)
+                    bytes.count - 1 == name.count
+                        && (name.count == 0 || memcmp(bytes.baseAddress!, name.baseAddress!, name.count) == 0)
                 }
                 if same {
                     return index

@@ -199,8 +199,12 @@ struct FormatTests {
         FileManager.default.createFile(atPath: file.path, contents: Data("tagged".utf8))
         try make("/usr/bin/xattr", ["-w", "com.example.tag", "kept", file.path])
         let archive = sandbox.file("finder.zip")
-        try make("/usr/bin/ditto", ["-ck", "--sequesterRsrc", "--keepParent",
-            source.appendingPathComponent("pkg").path, archive.path])
+        try make(
+            "/usr/bin/ditto",
+            [
+                "-ck", "--sequesterRsrc", "--keepParent",
+                source.appendingPathComponent("pkg").path, archive.path,
+            ])
 
         try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
 
@@ -226,10 +230,13 @@ struct FormatTests {
         try await TestExtractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination)
             .get()
 
-        let expected = Set(names.flatMap { name in
-            [Item(path: name, kind: .directory),
-             Item(path: "\(name)/\(name).txt", kind: .file(contents: Array(name.utf8), executable: false))]
-        })
+        let expected = Set(
+            names.flatMap { name in
+                [
+                    Item(path: name, kind: .directory),
+                    Item(path: "\(name)/\(name).txt", kind: .file(contents: Array(name.utf8), executable: false)),
+                ]
+            })
         #expect(Disk.items(under: sandbox.destination) == expected)
     }
 }

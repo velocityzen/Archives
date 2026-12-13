@@ -38,6 +38,29 @@ struct DocumentTypeTests {
     }
 }
 
+/// The empty window shows the app icon's box, drawn in the window's color.
+@Suite
+struct AppGlyphTests {
+    /// The repository, two folders above this file.
+    static let repository = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+
+    /// The box the empty window draws is the app icon's, and the one kept in Assets.
+    @Test
+    func isTheAppIconsDrawing() throws {
+        let read = { (path: String) in try Data(contentsOf: Self.repository.appending(path: path)) }
+        let glyph = try read("Archives/Assets.xcassets/AppGlyph.imageset/glyph.svg")
+
+        #expect(glyph == (try read("Archives/Archives.icon/Assets/icon.svg")))
+        #expect(glyph == (try read("Assets/icon.svg")))
+    }
+
+    /// A template image, it takes the color it's given, not the white it's drawn in.
+    @Test @MainActor
+    func isATemplateImage() {
+        #expect(NSImage(resource: .appGlyph).isTemplate)
+    }
+}
+
 /// Extracting an archive the app is given, of every format, with no tool installed: several
 /// items into a new folder beside the archive, a single folder or file beside it.
 @Suite

@@ -8,6 +8,8 @@ struct ArchiveView: View {
     static let minimumHeaderHeight: CGFloat = 50
     /// The height of the window's title bar, which the view reaches under.
     static let titleBarHeight: CGFloat = 32
+    /// The height of the app icon's box above "Drop archives to extract" in the empty window.
+    static let glyphHeight: CGFloat = 64
 
     var state: ArchivesState
     var updates: Updates
@@ -67,9 +69,13 @@ struct ArchiveView: View {
 
     private var idleView: some View {
         VStack(spacing: 16) {
-            Image(systemName: "archivebox")
-                .font(.system(size: 48))
+            // The app icon's box, drawn in the window's color: VoiceOver reads the words below.
+            Image(.appGlyph)
+                .resizable()
+                .scaledToFit()
+                .frame(height: Self.glyphHeight)
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
                 .scaleEffect(isTargeted ? 1.15 : 1.0)
                 .animation(.easeInOut(duration: 0.2), value: isTargeted)
             Text("Drop archives to extract")

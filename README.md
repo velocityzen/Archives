@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/icon.png" width="128" height="128" alt="Archives">
+</p>
+
 # Archives
 
 Archives is a macOS app that extracts archives. To extract an archive, drop it on the window or double-click it.
@@ -28,7 +32,7 @@ Quarantine is the macOS flag that makes Gatekeeper examine a downloaded file. If
 
 A `.gz` file ends with a CRC, a checksum of its data. libarchive does not compare the data with this CRC, but ArchiveKit does. If they do not match, the extraction fails, as it does with `gunzip`.
 
-ArchiveKit does not compare the CRC of a `.tar.gz` file. It also does not compare the CRC of a `.gz` file with several members (compressed parts), which `cat` makes when it joins `.gz` files. The CRC at the end of such a file applies only to its last member. Thus a damaged file of these two types can extract without an error, as it does with `tar`.
+ArchiveKit does not compare the CRC of a `.tar.gz` file. When `cat` joins `.gz` files, it makes one `.gz` file with several members (compressed parts). ArchiveKit also does not compare the CRC of a `.gz` file like this. The CRC at the end of such a file applies only to its last member. Thus a damaged file of these two types can extract without an error, as it does with `tar`.
 
 If you drop several archives together, Archives extracts them at the same time. The number of extractions at one time is at most the number of cores in the Mac, minus one. Each archive extracts in a separate helper process, which is the executable of the app itself, started to extract. If a helper process stops making progress, Archives ends it.
 
@@ -56,7 +60,7 @@ The benchmarks are in `ArchiveKit/Benchmarks`, which is a separate Swift package
 swift package benchmark
 ```
 
-CI (the GitHub Actions workflows of this repository) compares the benchmarks of each change with those of the commit before it. CI fails if a count of allocations, ARC operations (retains and releases), or system calls becomes worse. [ArchiveKit/Benchmarks/README.md](ArchiveKit/Benchmarks/README.md) tells you how to compare the benchmarks before and after a change. It also tells you how to find where the time goes.
+CI (the GitHub Actions workflows of this repository) compares the benchmarks of each change with those of the commit before it. If a count of allocations, ARC operations (retains and releases), or system calls becomes worse, CI fails. [ArchiveKit/Benchmarks/README.md](ArchiveKit/Benchmarks/README.md) tells you how to compare the benchmarks before and after a change. It also tells you how to find where the time goes.
 
 ## Adding New File Formats
 

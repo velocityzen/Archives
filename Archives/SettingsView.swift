@@ -40,6 +40,12 @@ struct SettingsView: View {
                 Link("Changelog", destination: Self.changelog)
             } header: {
                 Text("Updates")
+            }
+            Section {
+                Link("Support", destination: Links.support)
+                Link("Privacy Policy", destination: Links.privacyPolicy)
+            } header: {
+                Text("Help")
             } footer: {
                 Text(Self.copyright)
                     .foregroundStyle(.secondary)

@@ -61,6 +61,39 @@ struct AppGlyphTests {
     }
 }
 
+/// The Help menu, the About window and Settings link to support and the privacy policy on
+/// 2dubs.com. The menu and Settings aren't checked here: SwiftUI shows a test neither its
+/// commands nor, while no assistive app asks, its views' accessibility.
+@Suite @MainActor
+struct HelpLinksTests {
+    /// The support form opens with Archives chosen: it picks the app its `app` names, by the
+    /// name the app has.
+    @Test
+    func supportChoosesArchives() throws {
+        let support = try #require(URLComponents(url: Links.support, resolvingAgainstBaseURL: false))
+        #expect(support.scheme == "https")
+        #expect(support.host == "2dubs.com")
+        #expect(support.path == "/support")
+        let name = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+        #expect(support.queryItems == [URLQueryItem(name: "app", value: name)])
+    }
+
+    /// The About window's credits are "Support · Privacy Policy", each name a link to its page.
+    @Test
+    func aboutLinksToBoth() {
+        let credits = AboutPanel.credits
+        var links: [String: URL] = [:]
+        credits.enumerateAttribute(.link, in: NSRange(location: 0, length: credits.length)) { value, range, _ in
+            if let url = value as? URL {
+                links[(credits.string as NSString).substring(with: range)] = url
+            }
+        }
+
+        #expect(credits.string == "Support  ·  Privacy Policy")
+        #expect(links == ["Support": Links.support, "Privacy Policy": Links.privacyPolicy])
+    }
+}
+
 /// Extracting an archive the app is given, of every format, with no tool installed: several
 /// items into a new folder beside the archive, a single folder or file beside it.
 @Suite

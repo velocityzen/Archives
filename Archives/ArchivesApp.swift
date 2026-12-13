@@ -47,8 +47,16 @@ struct ArchivesApp: App {
         }
         .restorationBehavior(.disabled)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Archives", action: AboutPanel.show)
+            }
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesView(updates: updates)
+            }
+            // In place of "Archives Help", which has no help book to show.
+            CommandGroup(replacing: .help) {
+                Link("Archives Support", destination: Links.support)
+                Link("Privacy Policy", destination: Links.privacyPolicy)
             }
         }
 

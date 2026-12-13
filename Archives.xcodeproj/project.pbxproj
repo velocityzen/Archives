@@ -8,8 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		270B111E2EFF25EF0074B743 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 270B111D2EFF25EF0074B743 /* Sparkle */; };
-		270FDB362F1A0001002E835A /* ArchiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDB382F1A0001002E835A /* ArchiveKit */; };
 		270FDB352EF70529002E835A /* FP in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDA902EF70400002E835A /* FP */; };
+		270FDB362F1A0001002E835A /* ArchiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDB382F1A0001002E835A /* ArchiveKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -646,15 +646,15 @@
 			package = 270B111C2EFF25EF0074B743 /* XCRemoteSwiftPackageReference "Sparkle" */;
 			productName = Sparkle;
 		};
-		270FDB382F1A0001002E835A /* ArchiveKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 270FDB372F1A0001002E835A /* XCLocalSwiftPackageReference "ArchiveKit" */;
-			productName = ArchiveKit;
-		};
 		270FDA902EF70400002E835A /* FP */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 270FDA8F2EF70400002E835A /* XCRemoteSwiftPackageReference "fp-swift" */;
 			productName = FP;
+		};
+		270FDB382F1A0001002E835A /* ArchiveKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 270FDB372F1A0001002E835A /* XCLocalSwiftPackageReference "ArchiveKit" */;
+			productName = ArchiveKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

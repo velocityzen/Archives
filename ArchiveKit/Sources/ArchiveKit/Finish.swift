@@ -87,6 +87,9 @@ struct Folder: Sendable {
 /// it doesn't list as it was given with fstatat. A folder is finished after everything in it.
 /// An item that isn't there, having failed before it was written, is left out.
 ///
+/// However deep the folders go, finishing them takes no more of the thread's stack, and keeps
+/// no more than ``openFolders`` of them open: see ``Walk``.
+///
 /// macOS lets an item's owner change its attributes only when they can write it, and open it
 /// only when they can read it: an item without read and write for its owner, or a folder its
 /// owner can't enter, gets them while it's finished, and then its mode, or its entry's.
@@ -99,6 +102,11 @@ struct Folder: Sendable {
 /// `onProgress` is called before each item is finished, as Extraction calls it between entries,
 /// so a helper that's finishing many items still tells the app it's alive.
 enum Finish {
+    /// The most folders the walk keeps open at once, besides the destination: one for each
+    /// level it's in, up to this many. No archive but a hostile one nests folders this deep,
+    /// and it's half the 256 files an app opened from Finder may have open.
+    static let openFolders = 128
+
     static func apply(
         quarantine: [UInt8]?,
         folders: [String: Folder],
@@ -126,97 +134,320 @@ enum Finish {
                 return .failure(.unquarantined(path: root, errno: errno))
             }
         }
-        return Walk(quarantine: quarantine, onProgress: onProgress).finish(names, in: folder, at: { root })
+        return Walk(quarantine: quarantine, onProgress: onProgress).finish(names, in: folder, at: root)
     }
 }
 
+/// Finishes what a Names holds in a loop with a stack of its own, rather than by calling
+/// itself for each folder: a hostile archive can nest folders many thousands deep, more than a
+/// thread's stack holds calls for.
+///
+/// The walk is in one folder at a time, the level, with the folders it's in above it, each
+/// open, so the items in each are reached by name. Past ``Finish/openFolders``, the shallowest
+/// one open is closed, and once the walk comes back up to it, it's opened again as ".." of the
+/// folder that was in it. That has to be the folder it was when it was closed: one moved
+/// meanwhile fails the walk, rather than leading it anywhere else.
+///
+/// The benchmarks count each retain, release and allocation. So each level is changed where
+/// it is on the stack, a name is moved rather than copied, a failure gives back its item's
+/// name for the path in its message, and an archive with no folder to enter makes no stack.
 private struct Walk {
     let quarantine: [UInt8]?
     let onProgress: () -> Void
 
-    /// Finishes what `names` holds in `folder`, whose path `path` gives, for messages.
-    func finish(_ names: Names, in folder: Int32, at path: () -> String) -> Result<Void, ArchiveError> {
-        // A dictionary not changed lists its keys in the order it's walked in.
-        let listed = Listing.statuses(of: names.children.keys, in: folder)
-        for (index, (name, inside)) in names.children.enumerated() {
-            func childPath() -> String {
-                path() + "/" + String(decoding: name.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    /// Where the walk is among a folder's items, with what the folder's listing said of each.
+    private struct Cursor {
+        let items: [[CChar]: Names.Item]
+        var next: Dictionary<[CChar], Names.Item>.Index
+        /// What the listing said of each item, in the order they're walked in, if it was listed:
+        /// a dictionary not changed lists its keys in the order it's walked in.
+        let listed: [Status?]?
+        var listedIndex = 0
+
+        /// At the start of `items`, in the folder open as `folder`, listed once, as it was just
+        /// opened, at its start.
+        init(_ items: [[CChar]: Names.Item], in folder: Int32) {
+            self.items = items
+            next = items.startIndex
+            listed = Listing.statuses(of: items.keys, in: folder)
+        }
+
+        /// The next item to finish, with what the listing said of it, or `nil` once there's
+        /// none.
+        mutating func advance() -> (name: [CChar], item: Names.Item, listed: Status?)? {
+            guard next != items.endIndex else {
+                return nil
             }
-            if case .failure(let failure) = finish(name, inside, listed: listed?[index], in: folder, at: childPath) {
-                return .failure(failure)
+            let (name, item) = items[next]
+            next = items.index(after: next)
+            listedIndex += 1
+            return (name, item, listed?[listedIndex - 1])
+        }
+    }
+
+    /// A folder the walk is in: where it is among the folder's items, and what's left to finish
+    /// the folder itself once they're finished.
+    private struct Level {
+        /// The folder, or -1 while it's closed to keep few open.
+        var descriptor: Int32
+        /// The folder's device and inode, taken as it was closed.
+        var identity: (device: dev_t, inode: ino_t)?
+        var cursor: Cursor
+        /// Its name in the folder it's in: empty for the destination.
+        let name: [CChar]
+        /// Its mode as it was found, its mode while it's walked, and its entry.
+        let mode: mode_t
+        let current: mode_t
+        let entry: Folder?
+    }
+
+    /// Why an item failed, which becomes an ArchiveError once the walk puts in its path: the
+    /// walk builds paths only for messages, and only on a failure.
+    private enum Failure: Error {
+        case unwritable(errno: Int32)
+        case unquarantined(errno: Int32)
+        case moved
+
+        func error(at path: String) -> ArchiveError {
+            switch self {
+                case .unwritable(let code): .unwritable(path: path, errno: code)
+                case .unquarantined(let code): .unquarantined(path: path, errno: code)
+                case .moved: .unwritable(path: path, message: "The folder moved while it was extracted.")
+            }
+        }
+    }
+
+    /// Finishes what `names` holds under the destination, open as `root`, whose path is `path`,
+    /// for messages.
+    func finish(_ names: Names, in root: Int32, at path: String) -> Result<Void, ArchiveError> {
+        var destination = Cursor(names.destination, in: root)
+        while let (name, item, listed) = destination.advance() {
+            // The name is moved into the level of a folder the walk enters, or given back.
+            switch start(consume name, item, of: names, listed: listed, in: root) {
+                case .finished:
+                    continue
+                case .entered(let entered):
+                    let destination = Level(
+                        descriptor: root, cursor: destination, name: [], mode: 0, current: 0, entry: nil)
+                    return descend(into: entered, from: destination, of: names, at: path)
+                case .failed(let failure, let name):
+                    return .failure(failure.error(at: Self.path(path, EmptyCollection(), name)))
             }
         }
         return .success(())
     }
 
-    /// Finishes the item `name` in `folder`, and what's in it. `listed` is what the folder's
-    /// listing said of it, if it found it.
-    private func finish(
-        _ name: [CChar], _ inside: Names, listed: Status?, in folder: Int32, at path: () -> String
-    ) -> Result<Void, ArchiveError> {
+    /// Finishes what's in `entered`, a folder in the `destination`, `entered` itself, and the
+    /// rest of the destination, as the walk goes down into folders and back up. An archive that
+    /// has nothing to enter never needs the stack of levels, so it's made here.
+    private func descend(into entered: Level, from destination: Level, of names: Names, at path: String)
+        -> Result<Void, ArchiveError>
+    {
+        // The folders the walk is in, from the destination, never closed, to the one it's in.
+        // Those from `firstOpen` on are open. Each is changed where it is.
+        var levels: [Level] = []
+        // Room for the levels most archives go to, made once.
+        levels.reserveCapacity(16)
+        levels.append(destination)
+        levels.append(entered)
+        var firstOpen = 1
+
+        while true {
+            guard let (name, item, listed) = levels[levels.count - 1].cursor.advance() else {
+                // Everything in the folder is finished: back up to the folder it's in, to finish it.
+                guard levels.count > 1 else {
+                    return .success(())
+                }
+                let finished = levels.removeLast()
+                let up = levels.count - 1
+                if levels[up].descriptor < 0 {
+                    switch Self.reopen(levels[up].identity, from: finished.descriptor) {
+                        case .success(let descriptor): levels[up].descriptor = descriptor
+                        case .failure(let failure):
+                            let error = failure.error(at: Self.path(path, levels))
+                            levels.append(finished)
+                            return Self.unwind(error, &levels)
+                    }
+                    firstOpen = up
+                }
+                Darwin.close(finished.descriptor)
+                let ended = Self.end(
+                    finished.name, mode: finished.mode, current: finished.current, entry: finished.entry,
+                    in: levels[up].descriptor)
+                if case .failure(let failure) = ended {
+                    return Self.unwind(failure.error(at: Self.path(path, levels, finished.name)), &levels)
+                }
+                continue
+            }
+
+            switch start(consume name, item, of: names, listed: listed, in: levels[levels.count - 1].descriptor) {
+                case .finished:
+                    break
+                case .entered(let entered):
+                    levels.append(entered)
+                    // Over the limit: the shallowest open is closed.
+                    if levels.count - firstOpen > Finish.openFolders {
+                        if case .failure(let failure) = Self.closeForNow(&levels[firstOpen]) {
+                            let error = failure.error(at: Self.path(path, levels[...firstOpen]))
+                            return Self.unwind(error, &levels)
+                        }
+                        firstOpen += 1
+                    }
+                case .failed(let failure, let name):
+                    return Self.unwind(failure.error(at: Self.path(path, levels, name)), &levels)
+            }
+        }
+    }
+
+    /// What came of starting an item.
+    private enum Started {
+        /// It's finished, or it isn't there.
+        case finished
+        /// A folder with items to finish, open, as the level the walk goes into.
+        case entered(Level)
+        /// It failed: its name is given back, for the path in the message.
+        case failed(Failure, name: [CChar])
+    }
+
+    /// Starts finishing the item `name`, `item` in `names`, in `folder`: gives it what its owner
+    /// needs to quarantine and enter it, and the quarantine. A folder with items to finish is
+    /// returned open, as the level the walk goes into, and is finished once they are; anything
+    /// else is finished now. `listed` is what the folder's listing said of it, if it found it.
+    private func start(
+        _ name: __owned [CChar], _ item: Names.Item, of names: Names, listed: Status?, in folder: Int32
+    ) -> Started {
         onProgress()
         guard let status = listed ?? Status(of: name, in: folder) else {
             // Not there: it failed before it was written, or what it's in isn't a folder.
-            return errno == ENOENT || errno == ENOTDIR
-                ? .success(()) : .failure(.unwritable(path: path(), errno: errno))
+            let code = errno
+            return code == ENOENT || code == ENOTDIR ? .finished : .failed(.unwritable(errno: code), name: name)
         }
 
         // Only what is a folder: a later entry may have put something else in its place.
-        let entry = status.isFolder ? inside.folder : nil
-        let entering = status.isFolder && !inside.children.isEmpty
+        let items = status.isFolder && item.node >= 0 ? names.items(of: item.node) : [:]
+        let entry = status.isFolder ? item.folder : nil
+        let entering = !items.isEmpty
         let mode = status.mode
-        let wanted = entry?.mode ?? mode
 
         var current = mode
         if quarantine != nil || entering {
             let needed = S_IRUSR | (quarantine != nil ? S_IWUSR : 0) | (entering ? S_IXUSR : 0)
             if mode & needed != needed {
                 guard fchmodat(folder, name, mode | needed, AT_SYMLINK_NOFOLLOW) == 0 else {
-                    return .failure(.unwritable(path: path(), errno: errno))
+                    return .failed(.unwritable(errno: errno), name: name)
                 }
                 current = mode | needed
             }
-            let opened = withItem(name, in: folder, at: path) { item in
-                if let quarantine {
-                    guard fsetxattr(item, Quarantine.attribute, quarantine, quarantine.count, 0, 0) == 0 else {
-                        return .failure(.unquarantined(path: path(), errno: errno))
-                    }
-                }
-                return entering ? finish(inside, in: item, at: path) : .success(())
+            // A symlink itself rather than what it points to. O_NONBLOCK: opening a FIFO waits
+            // for a writer otherwise.
+            let opened = openat(folder, name, O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC)
+            var failure: Failure?
+            if opened < 0 {
+                failure = .unwritable(errno: errno)
+            } else if let quarantine, fsetxattr(opened, Quarantine.attribute, quarantine, quarantine.count, 0, 0) != 0 {
+                failure = .unquarantined(errno: errno)
+                Darwin.close(opened)
             }
-            if case .failure = opened {
+            if let failure {
                 if current != mode {
                     fchmodat(folder, name, mode, AT_SYMLINK_NOFOLLOW)
                 }
-                return opened
+                return .failed(failure, name: name)
             }
+            if entering {
+                let cursor = Cursor(items, in: opened)
+                return .entered(
+                    Level(
+                        descriptor: opened, cursor: cursor, name: consume name, mode: mode, current: current,
+                        entry: entry))
+            }
+            Darwin.close(opened)
         }
+        switch Self.end(name, mode: mode, current: current, entry: entry, in: folder) {
+            case .success: return .finished
+            case .failure(let failure): return .failed(failure, name: name)
+        }
+    }
 
+    /// Finishes the item `name` in `folder`, once what's in it is: gives it its entry's mode, or
+    /// back the mode it was found with, and its entry's times.
+    private static func end(
+        _ name: [CChar], mode: mode_t, current: mode_t, entry: Folder?, in folder: Int32
+    ) -> Result<Void, Failure> {
+        let wanted = entry?.mode ?? mode
         if current != wanted {
             guard fchmodat(folder, name, wanted, AT_SYMLINK_NOFOLLOW) == 0 else {
-                return .failure(.unwritable(path: path(), errno: errno))
+                return .failure(.unwritable(errno: errno))
             }
         }
         if let entry, entry.hasTimes {
             guard entry.setTimes(of: name, in: folder) == 0 else {
-                return .failure(.unwritable(path: path(), errno: errno))
+                return .failure(.unwritable(errno: errno))
             }
         }
         return .success(())
     }
 
-    /// Opens the item `name` in `folder`, a symlink itself rather than what it points to.
-    private func withItem(
-        _ name: [CChar], in folder: Int32, at path: () -> String,
-        _ body: (Int32) -> Result<Void, ArchiveError>
-    ) -> Result<Void, ArchiveError> {
-        // O_NONBLOCK: opening a FIFO waits for a writer otherwise.
-        let item = openat(folder, name, O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC)
-        guard item >= 0 else {
-            return .failure(.unwritable(path: path(), errno: errno))
+    /// Closes `level`'s folder until the walk comes back up to it, taking its identity first.
+    private static func closeForNow(_ level: inout Level) -> Result<Void, Failure> {
+        var status = stat()
+        guard fstat(level.descriptor, &status) == 0 else {
+            return .failure(.unwritable(errno: errno))
         }
-        defer { close(item) }
-        return body(item)
+        Darwin.close(level.descriptor)
+        level.descriptor = -1
+        level.identity = (status.st_dev, status.st_ino)
+        return .success(())
+    }
+
+    /// Opens a folder closed with `identity` again, as ".." of the folder in it, open as
+    /// `inside`: it has to be the folder it was when it was closed.
+    private static func reopen(_ identity: (device: dev_t, inode: ino_t)?, from inside: Int32) -> Result<Int32, Failure>
+    {
+        let folder = openat(inside, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else {
+            return .failure(.unwritable(errno: errno))
+        }
+        var status = stat()
+        guard fstat(folder, &status) == 0, let identity, status.st_dev == identity.device,
+            status.st_ino == identity.inode
+        else {
+            Darwin.close(folder)
+            return .failure(.moved)
+        }
+        return .success(folder)
+    }
+
+    /// Fails the walk with `failure`: closes each of `levels` but the destination, which Finish
+    /// closes, and gives each the mode it was found with, if it was given another, when the
+    /// folder it's in can be reached.
+    private static func unwind(_ failure: ArchiveError, _ levels: inout [Level]) -> Result<Void, ArchiveError> {
+        while levels.count > 1 {
+            let level = levels.removeLast()
+            let up = levels.count - 1
+            if levels[up].descriptor < 0, level.descriptor >= 0,
+                case .success(let descriptor) = reopen(levels[up].identity, from: level.descriptor)
+            {
+                levels[up].descriptor = descriptor
+            }
+            if level.current != level.mode, levels[up].descriptor >= 0 {
+                fchmodat(levels[up].descriptor, level.name, level.mode, AT_SYMLINK_NOFOLLOW)
+            }
+            if level.descriptor >= 0 {
+                Darwin.close(level.descriptor)
+            }
+        }
+        return .failure(failure)
+    }
+
+    /// The path of `levels`, the destination first, at `root`, and of the item `name` in the
+    /// last, for messages.
+    private static func path(_ root: String, _ levels: some Sequence<Level>, _ name: [CChar]? = nil) -> String {
+        (levels.map(\.name) + [name ?? []])
+            .filter { !$0.isEmpty }
+            .reduce(root) { path, name in
+                path + "/" + String(decoding: name.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            }
     }
 }
 
@@ -251,7 +482,7 @@ private enum Listing {
     /// listing doesn't hold byte for byte, which may still be there, named another way on a
     /// file system that ignores case or normalization; and `nil` for all of them when there
     /// are too few to be worth a listing, or it fails.
-    static func statuses(of keys: Dictionary<[CChar], Names>.Keys, in folder: Int32) -> [Status?]? {
+    static func statuses(of keys: Dictionary<[CChar], Names.Item>.Keys, in folder: Int32) -> [Status?]? {
         guard keys.count > 1 else {
             return nil
         }
@@ -365,11 +596,31 @@ private enum Listing {
 /// Relative paths as a tree of their names, split at each "/" byte: a "/" followed by a
 /// combining mark is one Character with it. Each name is a C string, as the calls that take it
 /// read it. A folder entry's mode and times are on its name.
+///
+/// The names in each folder that holds any are a node, in one array, so the tree is made and
+/// freed without recursion, however deep it goes. A name holds the index of its node, and a
+/// folder with no names in it needs none. The destination's names are held apart: names only
+/// in the destination need no array.
 private struct Names {
-    var children: [[CChar]: Names] = [:]
-    var folder: Folder?
+    /// A name's folder entry, if any, and the node of the names in it, or -1.
+    struct Item {
+        var folder: Folder?
+        var node = -1
+    }
 
-    var isEmpty: Bool { children.isEmpty }
+    /// The names in the destination.
+    private(set) var destination: [[CChar]: Item] = [:]
+    /// The names in each folder that holds any, by node.
+    private var nodes: [[[CChar]: Item]] = []
+    /// How many nodes the array makes room for when it's first needed.
+    private var room = 0
+
+    var isEmpty: Bool { destination.isEmpty }
+
+    /// The names in `node`.
+    func items(of node: Int) -> [[CChar]: Item] {
+        nodes[node]
+    }
 
     init() {}
 
@@ -379,6 +630,8 @@ private struct Names {
         _ paths: Set<String>, inside: Set<String> = [], folders: [String: Folder],
         onProgress: () -> Void = {}
     ) {
+        // Most paths add one name, and those `inside` few: one array, grown rarely.
+        room = paths.count + folders.count
         for path in paths {
             onProgress()
             insert(path.utf8[...], folder: nil)
@@ -400,21 +653,60 @@ private struct Names {
 
     /// Inserts the names in `path`, split at each "/" byte, with `folder` on the last.
     private mutating func insert(_ path: Substring.UTF8View, folder: Folder?) {
-        guard let start = path.firstIndex(where: { $0 != Self.slash }) else {
-            if let folder {
-                self.folder = folder
+        // The node of the names the next one goes in: -1 for the destination's.
+        var node = -1
+        // Each name is found by index: a slice of `path` would retain its string.
+        var index = Self.skippingSlashes(in: path, from: path.startIndex)
+        while index < path.endIndex {
+            let start = index
+            while index < path.endIndex, path[index] != Self.slash {
+                path.formIndex(after: &index)
             }
-            return
-        }
-        let end = path[start...].firstIndex(of: Self.slash) ?? path.endIndex
-        let name = path[start..<end]
-        let key = [CChar](unsafeUninitializedCapacity: name.count + 1) { buffer, count in
-            for (index, byte) in name.enumerated() {
-                buffer[index] = CChar(bitPattern: byte)
+            let count = path.distance(from: start, to: index)
+            index = Self.skippingSlashes(in: path, from: index)
+            let last = index == path.endIndex
+            let key = [CChar](unsafeUninitializedCapacity: count + 1) { buffer, initialized in
+                var byte = start
+                for offset in 0..<count {
+                    buffer[offset] = CChar(bitPattern: path[byte])
+                    path.formIndex(after: &byte)
+                }
+                buffer[count] = 0
+                initialized = count + 1
             }
-            buffer[name.count] = 0
-            count = name.count + 1
+
+            // Looked up, and set only when it's new or changes: a dictionary's subscript with a
+            // default releases the default's closure on each call.
+            let found = node < 0 ? destination[key] : nodes[node][key]
+            var item = found ?? Item()
+            if last {
+                if let folder {
+                    item.folder = folder
+                }
+            } else if item.node < 0 {
+                if nodes.capacity == 0 {
+                    nodes.reserveCapacity(room)
+                }
+                item.node = nodes.count
+                nodes.append([:])
+            }
+            if found == nil || last && folder != nil || found?.node != item.node {
+                if node < 0 {
+                    destination[key] = item
+                } else {
+                    nodes[node][key] = item
+                }
+            }
+            node = item.node
         }
-        children[key, default: Names()].insert(path[end...], folder: folder)
+    }
+
+    /// The index of the first byte of `path` from `index` on that isn't "/", or its end.
+    private static func skippingSlashes(in path: Substring.UTF8View, from index: String.Index) -> String.Index {
+        var index = index
+        while index < path.endIndex, path[index] == slash {
+            path.formIndex(after: &index)
+        }
+        return index
     }
 }

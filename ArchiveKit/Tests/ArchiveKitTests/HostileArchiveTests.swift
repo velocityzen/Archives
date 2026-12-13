@@ -665,6 +665,37 @@ struct HardlinkTests {
         #expect(Disk.mode(of: "a", under: sandbox.destination) == 0o600 & ~Disk.umask())
         #expect(Disk.modificationTime(of: "a", under: sandbox.destination) == 1_200_000_000)
     }
+
+    /// A hard link in folders deeper than the walk that finishes them keeps open is made, and it
+    /// and every folder it's in are quarantined. A folder entry among the folders the walk
+    /// closed, and opened again on its way back up, gets its mode and time. When the walk
+    /// called itself for each folder, it ran out of stack 117 folders down, in a debug build in
+    /// this process.
+    @Test
+    func finishesFoldersDeeperThanItKeepsOpen() async throws {
+        let sandbox = Sandbox()
+        let names = Array(repeating: "d", count: Finish.openFolders + 64)
+        let folder = names.prefix(32).joined(separator: "/")
+        let link = names.joined(separator: "/") + "/link"
+
+        let result = try await extract(
+            [
+                Entry(path: folder, kind: .directory, modified: 315_619_200, permissions: 0o500),
+                Entry(path: "file", kind: .file(Array("deep".utf8))),
+                Entry(path: link, kind: .hardlink("file")),
+            ],
+            in: sandbox, quarantined: true)
+
+        #expect(result.failure == nil)
+        expectLinked(link, "file", under: sandbox)
+        var path = ""
+        for (depth, name) in link.split(separator: "/").enumerated() {
+            path += (path.isEmpty ? "" : "/") + name
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(depth + 1) down")
+        }
+        #expect(Disk.mode(of: folder, under: sandbox.destination) == 0o500 & ~Disk.umask())
+        #expect(Disk.modificationTime(of: folder, under: sandbox.destination) == 315_619_200)
+    }
 }
 
 /// Extracting in a helper process, as the app does, which can be ended whatever it's doing. A
@@ -755,6 +786,31 @@ struct ProcessTests {
         #expect(await run.ended.failure == .stalled)
         #expect(Disk.items(under: sandbox.destination).map(\.path) == ["written"])
         for path in ["written", ""] {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(path.debugDescription)")
+        }
+    }
+
+    /// A helper ended before it finished may have told of an entry 10,000 folders deep, as a
+    /// hostile archive's, and written only the first folders of it. The app quarantines those,
+    /// and leaves out the rest, which isn't there. When Finish called itself for each folder,
+    /// the app ran out of the stack of the thread that watches the helper 445 folders down, in a
+    /// debug build, and crashed.
+    @Test
+    func quarantinesWhatAnEndedHelperToldHoweverDeep() async throws {
+        let sandbox = Sandbox()
+        let run = try ScriptedExtraction(of: try archive(in: sandbox, quarantined: true), in: sandbox)
+        var told = run.told.makeAsyncIterator()
+        try FileManager.default.createDirectory(
+            at: sandbox.destination.appendingPathComponent("d/d/d"), withIntermediateDirectories: true)
+        let deep = Array(repeating: "d", count: 10_000).joined(separator: "/") + "/file"
+        try run.say(.entry(deep))
+        #expect(await told.next() == .entry(deep))
+
+        await run.advance(by: .seconds(30))
+
+        #expect(await run.ended.failure == .stalled)
+        #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["d", "d/d", "d/d/d"])
+        for path in ["", "d", "d/d", "d/d/d"] {
             #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(path.debugDescription)")
         }
     }

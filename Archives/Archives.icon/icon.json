@@ -26,11 +26,11 @@
           "fill" : "automatic",
           "glass" : false,
           "hidden" : false,
-          "image-name" : "SVG Image.svg",
-          "name" : "SVG Image",
+          "image-name" : "icon.svg",
+          "name" : "icon",
           "opacity" : 1,
           "position" : {
-            "scale" : 4.44,
+            "scale" : 4.01,
             "translation-in-points" : [
               0,
               0

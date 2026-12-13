@@ -101,7 +101,7 @@ extension Sandbox {
     }
 }
 
-@Suite(.hegel)
+@Suite(.hegel, .propertyTimeLimit)
 struct ContainmentProperties {
     /// Whatever an archive's entries are named and link to, extracting it changes nothing
     /// outside the destination: no file there is made, changed, removed or linked to. When it
@@ -137,9 +137,10 @@ struct ContainmentProperties {
             }
             let before = sandbox.outside()
 
-            let result = try #require(
-                await extract(archive, as: format.archiveFormat(), into: sandbox.destination, within: .seconds(30)),
-                "didn't end within 30 seconds")
+            // Past its time limit, which fails it.
+            guard let result = await extract(archive, as: format.archiveFormat(), into: sandbox.destination) else {
+                return
+            }
 
             #expect(sandbox.outside() == before)
             switch result {

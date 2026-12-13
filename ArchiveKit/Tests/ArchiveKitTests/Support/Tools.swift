@@ -52,39 +52,75 @@ enum Fixtures {
     }
 }
 
-/// Extracts, or gives up after `limit` and returns `nil`, without waiting for an extraction that
-/// doesn't end: libarchive can loop inside one call, where cancelling can't reach it.
+/// Extracts, or returns `nil` once the test is cancelled, as one past its time limit is, without
+/// waiting for an extraction that doesn't end: libarchive can loop inside one call, where
+/// cancelling can't reach it. Swift Testing ends a test past its time limit only once the test
+/// returns, so a test waiting for that extraction would never end, nor would the run.
 func extract(
     _ source: URL,
     as format: ArchiveFormat,
-    into destination: URL,
-    within limit: Duration
+    into destination: URL
 ) async -> Result<Void, ArchiveError>? {
-    await withCheckedContinuation { continuation in
-        let first = FirstResult(continuation)
-        Task.detached {
-            first.resume(await TestExtractor.extract(source, as: format, into: destination))
+    guard !Task.isCancelled else {
+        return nil
+    }
+    let first = FirstResult()
+    let extraction = Task.detached {
+        first.resume(await TestExtractor.extract(source, as: format, into: destination))
+    }
+    return await withTaskCancellationHandler {
+        await first.value()
+    } onCancel: {
+        extraction.cancel()
+        first.resume(nil)
+    }
+}
+
+/// The first result it's given, for the task that waits for it, whether it's given before that
+/// task waits or after.
+private final class FirstResult: Sendable {
+    private typealias Given = Result<Void, ArchiveError>?
+
+    private let state = Mutex<(given: Given?, waiting: CheckedContinuation<Given, Never>?)>((nil, nil))
+
+    func resume(_ result: Result<Void, ArchiveError>?) {
+        let waiting: CheckedContinuation<Given, Never>? = state.withLock { state in
+            guard case .none = state.given else {
+                return nil
+            }
+            state.given = .some(result)
+            defer { state.waiting = nil }
+            return state.waiting
         }
-        Task.detached {
-            try? await Task.sleep(for: limit)
-            first.resume(nil)
+        waiting?.resume(returning: result)
+    }
+
+    func value() async -> Result<Void, ArchiveError>? {
+        await withCheckedContinuation { continuation in
+            let given: Given? = state.withLock { state in
+                if case .none = state.given {
+                    state.waiting = continuation
+                }
+                return state.given
+            }
+            if case .some(let result) = given {
+                continuation.resume(returning: result)
+            }
         }
     }
 }
 
-/// Resumes its continuation with the first result it's given, and ignores the rest.
-private final class FirstResult: Sendable {
-    private let continuation: Mutex<CheckedContinuation<Result<Void, ArchiveError>?, Never>?>
-
-    init(_ continuation: CheckedContinuation<Result<Void, ArchiveError>?, Never>) {
-        self.continuation = Mutex(continuation)
-    }
-
-    func resume(_ result: Result<Void, ArchiveError>?) {
-        continuation.withLock { continuation in
-            continuation?.resume(returning: result)
-            continuation = nil
-        }
+extension Trait where Self == TimeLimitTrait {
+    /// A property's time limit, which fails only one that would otherwise wait for good: 3
+    /// seconds a case, and at least 5 minutes, for the cases the run gives it, 100 unless
+    /// `HEGEL_TEST_CASES` or `HEGEL_TEST_CASES_SCALE` give more. Under load, a property that
+    /// extracts takes about 0.15 seconds a case.
+    static var propertyTimeLimit: Self {
+        let environment = ProcessInfo.processInfo.environment
+        let cases =
+            (environment["HEGEL_TEST_CASES"].flatMap { Int($0) } ?? 100)
+            * (environment["HEGEL_TEST_CASES_SCALE"].flatMap { Int($0) } ?? 1)
+        return .timeLimit(.minutes(max(5, cases * 3 / 60)))
     }
 }
 

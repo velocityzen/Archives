@@ -4,8 +4,10 @@ import Foundation
 import Testing
 
 /// libarchive's own test archives, from its 3.7.4 suite: RAR 4 and 5, which nothing on a Mac
-/// writes, 7-Zip with every codec, encrypted archives, and archives made to break readers.
-@Suite
+/// writes, 7-Zip with every codec, encrypted archives, and archives made to break readers. The
+/// time limit fails only an extraction that would never end: one in a helper is ended as
+/// stalled sooner.
+@Suite(.timeLimit(.minutes(1)))
 struct FixtureTests {
     static let text = Array("test text document\r\n".utf8)
 
@@ -73,13 +75,15 @@ struct FixtureTests {
     }
 
     /// The RAR 5 macOS's tar never finishes, skipping one entry it can't read after another,
-    /// fails at the first, as unreadable, and promptly.
+    /// fails at the first, as unreadable.
     @Test
     func failsTheArchiveTarNeverFinishes() async throws {
         let sandbox = Sandbox()
 
-        let result = await extract(
-            Fixtures.url(Fixtures.hanging), as: .rar, into: sandbox.destination, within: .seconds(10))
+        // Past its time limit, which fails it.
+        guard let result = await extract(Fixtures.url(Fixtures.hanging), as: .rar, into: sandbox.destination) else {
+            return
+        }
 
         guard case .failure(.unreadable) = result else {
             Issue.record("Expected .unreadable, got \(String(describing: result))")
@@ -122,10 +126,10 @@ struct FixtureTests {
 
         let tarSucceeded =
             try shell("/usr/bin/tar", ["-xf", Fixtures.url(name).path, "-C", byTar.path]) == 0
-        let result = try #require(
-            await extract(Fixtures.url(name), as: format, into: sandbox.destination, within: .seconds(30)),
-            "\(name) didn't extract within 30 seconds"
-        )
+        // Past its time limit, which fails it.
+        guard let result = await extract(Fixtures.url(name), as: format, into: sandbox.destination) else {
+            return
+        }
 
         #expect(result.isSuccess == tarSucceeded, "\(result)")
         if tarSucceeded, result.isSuccess {

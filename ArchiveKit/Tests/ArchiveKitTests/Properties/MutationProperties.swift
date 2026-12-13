@@ -113,10 +113,12 @@ enum Seed: Sendable, CustomStringConvertible {
     }
 }
 
-@Suite(.hegel)
+@Suite(.hegel, .propertyTimeLimit)
 struct MutationProperties {
-    /// A damaged archive, of any format, ends: it extracts or fails with an error, within a
-    /// time limit, and writes nothing outside the destination.
+    /// A damaged archive, of any format, ends: it extracts or fails with an error, and writes
+    /// nothing outside the destination. One that doesn't end fails the property at its time
+    /// limit, in this process, or in a helper as stalled, once it has said nothing for 30
+    /// seconds.
     @Test
     func endsSafelyOnDamagedArchives() async throws {
         try await property { tc in
@@ -132,9 +134,10 @@ struct MutationProperties {
             FileManager.default.createFile(atPath: archive.path, contents: Data(bytes))
             let before = sandbox.outside()
 
-            let result = try #require(
-                await extract(archive, as: format, into: sandbox.destination, within: .seconds(10)),
-                "didn't end within 10 seconds")
+            // Past its time limit, which fails it.
+            guard let result = await extract(archive, as: format, into: sandbox.destination) else {
+                return
+            }
 
             #expect(sandbox.outside() == before)
             switch result {

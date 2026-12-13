@@ -41,6 +41,7 @@ class ArchivesState {
     @ObservationIgnored private let limit: Int
     @ObservationIgnored private let extract: Extract
     @ObservationIgnored private let quitDelay: Duration
+    @ObservationIgnored private let clock: any Clock<Duration>
     @ObservationIgnored private let terminate: @MainActor () -> Void
     private var extracting = 0
     /// Each extraction's task, by its item, so stopping can cancel it.
@@ -60,11 +61,12 @@ class ArchivesState {
 
     /// A queue that reads its settings from `store`, the app's by default, extracts up to
     /// `limit` archives at once, and extracts each with `extract`. With "Quit app" on, it calls
-    /// `terminate` `quitDelay` after its archives are all extracted.
+    /// `terminate` `quitDelay` after its archives are all extracted, by `clock`: tests move it.
     init(
         store: UserDefaults? = nil,
         limit: Int = ArchivesState.extractionLimit,
         quitDelay: Duration = .seconds(3),
+        clock: any Clock<Duration> = ContinuousClock(),
         terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) },
         extract: @escaping Extract = {
             url, deleteAfterExtraction, folderForSingleFile, onProgress in
@@ -79,6 +81,7 @@ class ArchivesState {
         _folderForSingleFile = AppStorage(Preferences.folderForSingleFile, store: store)
         self.limit = max(1, limit)
         self.quitDelay = quitDelay
+        self.clock = clock
         self.terminate = terminate
         self.extract = extract
     }
@@ -112,6 +115,12 @@ class ArchivesState {
                 if case .error = $0.status { return true }
                 return false
             }
+    }
+
+    /// Whether the app waits to quit: its extractions are done, and it quits once the wait is
+    /// over, unless an archive is queued meanwhile.
+    var isWaitingToQuit: Bool {
+        quitting != nil
     }
 
     var hasErrors: Bool {
@@ -218,7 +227,7 @@ class ArchivesState {
 
     /// Sets how far the item `id` has got, while it extracts, and only forward: what it tells
     /// arrives in tasks of its own.
-    private func setProgress(_ fraction: Double, of id: ArchiveItem.ID) {
+    func setProgress(_ fraction: Double, of id: ArchiveItem.ID) {
         guard let index = items.firstIndex(where: { $0.id == id }),
             items[index].status == .extracting
         else {
@@ -242,11 +251,15 @@ class ArchivesState {
 
         quitting?.cancel()
         quitting = Task {
-            try? await Task.sleep(for: quitDelay)
-            guard !Task.isCancelled, shouldQuit else {
+            try? await clock.sleep(for: quitDelay)
+            // Cancelled, it's no longer the wait: one queued since has taken its place, or none.
+            guard !Task.isCancelled else {
                 return
             }
-            terminate()
+            quitting = nil
+            if shouldQuit {
+                terminate()
+            }
         }
     }
 }

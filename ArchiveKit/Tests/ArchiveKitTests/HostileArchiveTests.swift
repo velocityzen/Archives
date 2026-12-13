@@ -669,7 +669,9 @@ struct HardlinkTests {
 
 /// Extracting in a helper process, as the app does, which can be ended whatever it's doing. A
 /// helper that hangs is a script that never answers: no archive is known to hang libarchive.
-@Suite
+/// Nothing here waits for time to pass: the helper is timed by a clock the test moves. The
+/// time limit only fails a test that would otherwise wait for good.
+@Suite(.timeLimit(.minutes(1)))
 struct ProcessTests {
     /// A helper made of `script`, which gets the helper's arguments: $4 is the destination.
     func helper(_ script: String, in sandbox: Sandbox) throws -> URL {
@@ -718,118 +720,101 @@ struct ProcessTests {
         }
     }
 
-    /// Cancelling an extraction whose helper doesn't answer ends it within a second, cancelled.
+    /// Cancelling an extraction whose helper doesn't answer ends it, cancelled, once it has had
+    /// half a second to stop, by the clock: not when it ends, as it never does, nor once it has
+    /// stalled, as the clock moves only half a second.
     @Test
-    func cancelsAHelperThatDoesNotAnswerWithinASecond() async throws {
+    func cancelsAHelperThatDoesNotAnswer() async throws {
         let sandbox = Sandbox()
-        let archive = try archive(in: sandbox)
-        let helper = try helper("exec /bin/sleep 60", in: sandbox)
-        let destination = sandbox.destination
-        let task = Task {
-            await ExtractionProcess.extract(archive, as: .zip, into: destination, helper: helper)
-        }
-        try await Task.sleep(for: .milliseconds(300))
+        let run = try ScriptedExtraction(of: try archive(in: sandbox), in: sandbox)
+        var told = run.told.makeAsyncIterator()
+        try run.say(.entry("a"))
+        #expect(await told.next() == .entry("a"))
 
-        let clock = ContinuousClock()
-        let cancelled = clock.now
-        task.cancel()
-        let result = await task.value
+        await run.cancel()
+        await run.advance(by: Watch.grace)
 
-        #expect(result.failure == .cancelled)
-        #expect(clock.now - cancelled < .seconds(1))
+        #expect(await run.ended.failure == .cancelled)
     }
 
-    /// A helper that says nothing for `stalledAfter` is ended, stalled, and what it said it
-    /// wrote and the destination get the archive's quarantine, which it didn't give them.
+    /// A helper that says nothing for the 30 seconds it may be silent, by the clock, is ended,
+    /// stalled, and what it said it wrote and the destination get the archive's quarantine,
+    /// which it didn't give them.
     @Test
     func endsAStalledHelper() async throws {
         let sandbox = Sandbox()
-        let archive = try archive(in: sandbox, quarantined: true)
-        let helper = try helper(
-            #"/usr/bin/touch "$4/written"; printf 'ewritten\000'; exec /bin/sleep 60"#, in: sandbox)
-        // Timed from the last it heard, not from the start: a shell and touch can take seconds to
-        // start on a busy machine, as CI's can be. Bound well short of the 30 seconds it waits
-        // when it's given no time, and of the minute the helper would sleep, with room for a
-        // busy runner, where the end has come over 3 seconds after.
-        let heard = Mutex<ContinuousClock.Instant?>(nil)
+        let run = try ScriptedExtraction(of: try archive(in: sandbox, quarantined: true), in: sandbox)
+        var told = run.told.makeAsyncIterator()
+        let written = sandbox.destination.appendingPathComponent("written")
+        FileManager.default.createFile(atPath: written.path, contents: nil)
+        try run.say(.entry("written"))
+        #expect(await told.next() == .entry("written"))
 
-        let result = await ExtractionProcess.extract(
-            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1),
-            onEntry: { _ in heard.withLock { $0 = .now } })
+        await run.advance(by: .seconds(30))
 
-        #expect(result.failure == .stalled)
-        let last = try #require(heard.withLock { $0 })
-        let silence = ContinuousClock.now - last
-        #expect(silence < .seconds(15), "Ended \(silence) after the helper last said anything")
+        #expect(await run.ended.failure == .stalled)
         #expect(Disk.items(under: sandbox.destination).map(\.path) == ["written"])
         for path in ["written", ""] {
             #expect(Disk.quarantine(of: path, under: sandbox.destination) != nil, "\(path.debugDescription)")
         }
     }
 
-    /// A helper that keeps saying it's alive isn't stalled, however long it takes.
+    /// A helper that says it's alive is waited for however long it takes, as the time it may be
+    /// silent is counted from what it last said: here five times that time, as it says it's
+    /// alive each time just before it would have stalled.
     @Test
     func waitsForAHelperThatIsAlive() async throws {
         let sandbox = Sandbox()
-        let archive = try archive(in: sandbox)
-        let helper = try helper(
-            #"for i in 1 2 3 4 5 6 7 8 9 10; do printf 'a\000'; /bin/sleep 0.2; done; printf 'f\000'"#,
-            in: sandbox)
+        let run = try ScriptedExtraction(of: try archive(in: sandbox), in: sandbox)
+        var told = run.told.makeAsyncIterator()
 
-        let result = await ExtractionProcess.extract(
-            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1))
+        for _ in 0..<5 {
+            try run.say(.alive(read: 0))
+            // Not told once the helper has been ended.
+            #expect(await told.next() == .progress(0))
+            await run.advance(by: .seconds(30) - .nanoseconds(1))
+        }
+        try run.say(.finished(nil))
+        try run.end()
 
-        #expect(result.failure == nil)
+        #expect(await run.ended.failure == nil)
     }
 
     /// A helper that says it's finished and doesn't end is ended once it has said nothing for
-    /// `stalledAfter`, and the extraction is what it said.
+    /// 30 seconds, by the clock, and the extraction is what it said.
     @Test
     func endsAHelperThatDoesNotEndOnceFinished() async throws {
         let sandbox = Sandbox()
-        let archive = try archive(in: sandbox)
-        let helper = try helper(#"printf 'f\000'; exec /bin/sleep 60"#, in: sandbox)
-        let clock = ContinuousClock()
-        let started = clock.now
+        let run = try ScriptedExtraction(of: try archive(in: sandbox), in: sandbox)
+        var told = run.told.makeAsyncIterator()
+        // The entry after "f" tells the test the app has read "f".
+        try run.say(.finished(nil), .entry("after"))
+        #expect(await told.next() == .entry("after"))
 
-        let result = await ExtractionProcess.extract(
-            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .seconds(1))
+        await run.advance(by: .seconds(30))
 
-        #expect(result.failure == nil)
-        // Well short of the minute the helper would sleep, with room for a busy runner.
-        let took = clock.now - started
-        #expect(took < .seconds(15), "Took \(took)")
+        #expect(await run.ended.failure == nil)
     }
 
     /// Cancelling an extraction whose helper has said it's finished and doesn't end ends it,
-    /// cancelled, without waiting for it to stall.
+    /// cancelled, once it has had half a second to stop, by the clock: not once it has stalled.
     @Test
     func cancelsAHelperThatDoesNotEndOnceFinished() async throws {
         let sandbox = Sandbox()
-        let archive = try archive(in: sandbox)
-        // The entry after "f" tells the test the app has read "f".
-        let helper = try helper(#"printf 'f\000ex\000'; exec /bin/sleep 60"#, in: sandbox)
-        let (told, tell) = AsyncStream<Void>.makeStream()
-        let destination = sandbox.destination
-        let task = Task {
-            await ExtractionProcess.extract(
-                archive, as: .zip, into: destination, helper: helper, onEntry: { _ in tell.yield() })
-        }
-        for await _ in told { break }
+        let run = try ScriptedExtraction(of: try archive(in: sandbox), in: sandbox)
+        var told = run.told.makeAsyncIterator()
+        try run.say(.finished(nil), .entry("after"))
+        #expect(await told.next() == .entry("after"))
 
-        let clock = ContinuousClock()
-        let cancelled = clock.now
-        task.cancel()
-        let result = await task.value
+        await run.cancel()
+        await run.advance(by: Watch.grace)
 
-        #expect(result.failure == .cancelled)
-        // Well short of the 30 seconds it would wait to find it stalled.
-        let took = clock.now - cancelled
-        #expect(took < .seconds(10), "Took \(took)")
+        #expect(await run.ended.failure == .cancelled)
     }
 
     /// The extraction ends once its helper has, though a process the helper started keeps its
-    /// pipe open.
+    /// pipe open. Its clock never moves, so it ends only as it hears the helper end: it can't
+    /// stall.
     @Test
     func endsOnceTheHelperHasThoughItsPipeIsHeld() async throws {
         let sandbox = Sandbox()
@@ -837,19 +822,15 @@ struct ProcessTests {
         // The sleep holds the helper's standard output after the helper ends, and says where it
         // is, so the test can end it.
         let helper = try helper(#"/bin/sleep 60 & echo $! > "$4-sleeper"; printf 'f\000'"#, in: sandbox)
-        let clock = ContinuousClock()
-        let started = clock.now
 
-        let result = await ExtractionProcess.extract(archive, as: .zip, into: sandbox.destination, helper: helper)
+        let result = await ExtractionProcess.extract(
+            archive, as: .zip, into: sandbox.destination, helper: helper, clock: ManualClock())
 
-        let took = clock.now - started
         let sleeper = try String(contentsOfFile: sandbox.destination.path + "-sleeper", encoding: .utf8)
         if let pid = pid_t(sleeper.trimmingCharacters(in: .whitespacesAndNewlines)) {
             kill(pid, SIGKILL)
         }
         #expect(result.failure == nil)
-        // Well short of the minute the sleep holds the pipe, with room for a busy runner.
-        #expect(took < .seconds(15), "Took \(took)")
     }
 
     /// A helper that ends without saying how the extraction went fails it, saying so.
@@ -900,34 +881,67 @@ struct ProcessTests {
         #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["a", "a/b.txt", "c\nd"])
     }
 
-    /// A helper that finishes many folders once libarchive is done, quarantining each and giving
-    /// it its mode and times, still says it's alive, and isn't ended as stalled.
+    /// A helper that finishes folders once libarchive is done, quarantining each and giving it
+    /// its mode and times, says it's alive while it does, so the app doesn't end it as stalled.
+    /// It runs in the test's process, with a clock that moves a quarter second each time it's
+    /// read, so each time it may say it's alive, it's due to.
     @Test
-    func isNotStalledWhileItFinishes() async throws {
+    func saysItIsAliveWhileItFinishes() async throws {
         let sandbox = Sandbox()
         let archive = sandbox.file("folders.tar")
         try ArchiveWriter.write(
-            (0..<10_000).map {
-                Entry(path: "top/\($0 / 100)/\($0)", kind: .directory, modified: 1_200_000_000)
-            },
-            format: .pax, to: archive)
+            (0..<3).map { Entry(path: "top/\($0)", kind: .directory, modified: 1_200_000_000) }, format: .pax,
+            to: archive)
         Disk.setQuarantine(QuarantineTests.value, on: archive)
+        var input: [Int32] = [-1, -1]
+        var output: [Int32] = [-1, -1]
+        try #require(ExtractionProcess.makePipe(&input) == 0)
+        try #require(ExtractionProcess.makePipe(&output) == 0)
+        var go: UInt8 = 1
+        try #require(write(input[1], &go, 1) == 1)
 
-        let result = await ExtractionProcess.extract(
-            archive, as: .tar, into: sandbox.destination, helper: TestExtractor.helper,
-            stalledAfter: .milliseconds(500))
+        // Read to its end, which comes once the test closes the write end, on a thread of its
+        // own, so none of the tests' threads waits on it.
+        let reading = FileHandle(fileDescriptor: output[0], closeOnDealloc: true)
+        async let told = withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(returning: (try? reading.readToEnd()) ?? Data())
+            }
+        }
+        let arguments = [
+            "helper", ExtractionProcess.argument, archive.path, ArchiveFormat.tar.identifier,
+            sandbox.destination.path,
+        ]
+        let (request, telling) = (input[0], output[1])
+        let status = await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(
+                    returning: ExtractionProcess.serve(
+                        arguments, input: request, output: telling, clock: ManualClock(step: .milliseconds(250))))
+            }
+        }
+        close(telling)
+        // Closed, the input ends serve's thread that reads it. Its read end stays open: closed
+        // under that thread, its number could be another test's file by the time it reads it.
+        close(input[1])
 
-        #expect(result.failure == nil)
-        let last = "top/99/9999"
+        var messages: [ExtractionProcess.Message?] = []
+        var reader = ExtractionProcess.Reader()
+        reader.read(Array(await told)[...]) { messages.append($0) }
+        #expect(status == EX_OK)
+        #expect(messages.last == .finished(nil))
+        let lastEntry = try #require(messages.lastIndex { if case .entry(_) = $0 { true } else { false } })
+        #expect(messages[lastEntry...].contains(.alive(read: nil)), "\(messages[lastEntry...])")
+        let last = "top/2"
         #expect(Disk.modificationTime(of: last, under: sandbox.destination) == 1_200_000_000)
         #expect(Disk.quarantine(of: last, under: sandbox.destination) != nil)
     }
 
-    /// A helper whose app goes away while it reads a header, as a quit or a crash takes both
-    /// ends of its pipes, is cancelled rather than ended by SIGPIPE when it next tells of an
-    /// entry: it still quarantines what it wrote and gives its folders their times. The archive
-    /// is a FIFO, so the helper waits in that header read until the test, having closed both
-    /// pipes, writes the rest of it.
+    /// A helper whose app goes away while it reads a header, as a quit or a crash takes the
+    /// pipe it tells the app on, is cancelled rather than ended by SIGPIPE when it next tells
+    /// the app something: it still quarantines what it wrote and gives its folders their times.
+    /// Its input stays open, so nothing else cancels it. The archive is a FIFO, so the helper
+    /// waits in that header read until the test, having closed the pipe, writes the rest of it.
     @Test
     func finishesWhenTheAppGoesAway() async throws {
         let sandbox = Sandbox()
@@ -969,17 +983,15 @@ struct ProcessTests {
         }
         try input.fileHandleForWriting.write(contentsOf: Data([1]))
 
-        // The FIFO opens to write once the helper has it open to read.
-        var descriptor: Int32 = -1
-        let deadline = ContinuousClock.now + .seconds(10)
-        while descriptor < 0, ContinuousClock.now < deadline {
-            descriptor = open(archive.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
-            if descriptor < 0 {
-                try await Task.sleep(for: .milliseconds(10))
+        // The FIFO opens to write once the helper has it open to read, on a thread of its own,
+        // so none of the tests' threads waits on it.
+        let path = archive.path
+        let descriptor = await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(returning: open(path, O_WRONLY | O_CLOEXEC))
             }
         }
         try #require(descriptor >= 0, "The helper didn't open the archive.")
-        _ = fcntl(descriptor, F_SETFL, 0)
         // Not ended by SIGPIPE itself when the helper is.
         _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
         let fifo = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -993,14 +1005,12 @@ struct ProcessTests {
             }
             told += read
         }
-        // It reads pad.bin's data, and waits for the next header.
-        try await Task.sleep(for: .milliseconds(200))
 
-        try input.fileHandleForWriting.close()
         try output.fileHandleForReading.close()
         try? fifo.write(contentsOf: Data(tar[rest...]))
         try? fifo.close()
         for await _ in exited {}
+        try input.fileHandleForWriting.close()
 
         #expect(helper.terminationReason == .exit, "Ended by signal \(helper.terminationStatus)")
         #expect(helper.terminationStatus == 0)
@@ -1010,3 +1020,40 @@ struct ProcessTests {
         #expect(Disk.modificationTime(of: "dir", under: sandbox.destination) == 1_200_000_000)
     }
 }
+
+/// When the app ends its helper, by the times it's told: half a second after it's cancelled,
+/// or 30 seconds after it last heard from the helper, whichever is due first.
+@Suite
+struct WatchTests {
+    static func at(_ offset: Duration) -> ManualClock.Instant {
+        ManualClock.Instant(offset: offset)
+    }
+
+    /// The helper is stalled 30 seconds after it last said anything, and not a nanosecond
+    /// sooner: what it says puts it off.
+    @Test
+    func endsAHelperSilentForTheTimeItMayBe() {
+        var watch = Watch(stalledAfter: .seconds(30), from: Self.at(.zero))
+        #expect(watch.ending(at: Self.at(.seconds(30) - .nanoseconds(1))) == nil)
+        #expect(watch.ending(at: Self.at(.seconds(30))) == .stalled)
+
+        watch.heard(at: Self.at(.seconds(10)))
+        #expect(watch.ending(at: Self.at(.seconds(40) - .nanoseconds(1))) == nil)
+        #expect(watch.ending(at: Self.at(.seconds(40))) == .stalled)
+    }
+
+    /// A cancelled helper is ended half a second after it was first cancelled, though it
+    /// isn't stalled, and cancelled though it's stalled too.
+    @Test
+    func endsACancelledHelperOnceItHasHadTimeToStop() {
+        var watch = Watch(stalledAfter: .seconds(30), from: Self.at(.zero))
+        watch.cancel(at: Self.at(.seconds(5)))
+        watch.cancel(at: Self.at(.milliseconds(5400)))
+        #expect(watch.ending(at: Self.at(.milliseconds(5500) - .nanoseconds(1))) == nil)
+        #expect(watch.ending(at: Self.at(.milliseconds(5500))) == .cancelled)
+        #expect(watch.ending(at: Self.at(.seconds(60))) == .cancelled)
+    }
+}
+
+/// The watch, timed by the tests' clock.
+typealias Watch = ExtractionProcess.Watch<ManualClock.Instant>

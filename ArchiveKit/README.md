@@ -28,7 +28,7 @@ By default, the tests run in the test process. To run all of them through a help
 ARCHIVEKIT_TESTS_IN_HELPER=1 swift test --package-path ArchiveKit
 ```
 
-CI runs the tests both ways. Some tests are properties: Hegel makes inputs for them, such as damaged archives and hostile paths. CI gives each property the same inputs on every run. To try more inputs, set `HEGEL_TEST_CASES`:
+CI runs the tests both ways. The tests that time the helper give it a clock that they move themselves, so these tests do not wait for time to pass. Some tests are properties: Hegel makes inputs for them, such as damaged archives and hostile paths. CI gives each property the same inputs on every run. To try more inputs, set `HEGEL_TEST_CASES`:
 
 ```bash
 HEGEL_TEST_CASES=10000 swift test --package-path ArchiveKit

@@ -634,7 +634,11 @@ struct PreferenceTests {
 }
 
 /// The queue extracts up to its limit of archives at once, and every one it's given.
-@Suite
+///
+/// Nothing here waits for time to pass: each test waits for what it's told, and the wait to
+/// quit is timed by a clock the test moves. The time limit only fails a test that would
+/// otherwise wait for good.
+@Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct QueueTests {
     /// A store of the test's own, which doesn't quit the app once the queue is done: the tests
@@ -645,152 +649,174 @@ struct QueueTests {
         return store
     }
 
+    /// A folder of the test's own, for its archives and its settings.
+    static func folder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ArchivesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Returns once `condition` holds: Observation tells each change of what it reads, so
+    /// nothing waits for time to pass.
+    static func until(_ condition: @escaping @MainActor @Sendable () -> Bool) async {
+        for await holds in Observations(condition) where holds {
+            return
+        }
+    }
+
     /// No more than the limit extract at once, the limit is reached when the queue is longer,
     /// and every archive queued is extracted.
     @Test(arguments: [1, 3])
     func extractsUpToTheLimitAtOnce(limit: Int) async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let running = Mutex((now: 0, most: 0))
+        let (started, starting) = AsyncStream<Void>.makeStream()
+        let gate = Gate()
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: limit,
             extract: { url, _, _, _ in
                 running.withLock {
                     $0.now += 1; $0.most = max($0.most, $0.now)
                 }
-                try? await Task.sleep(for: .milliseconds(50))
+                starting.yield()
+                await gate.pass()
                 running.withLock { $0.now -= 1 }
                 return .success(url.deletingPathExtension())
             })
 
         state.enqueue((0..<10).map { folder.appending(path: "archive \($0).zip") })
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(10)
-        while !state.hasCompleted, clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        #expect(
+            state.items.map(\.status)
+                == Array(repeating: .extracting, count: limit) + Array(repeating: .pending, count: 10 - limit))
+        var starts = started.makeAsyncIterator()
+        for _ in 0..<limit {
+            await starts.next()
         }
+        #expect(running.withLock { $0.now } == limit)
 
-        #expect(state.hasCompleted)
+        gate.open()
+        await Self.until { state.hasCompleted }
+
         #expect(state.items.count == 10)
         #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
         #expect(running.withLock { $0.most } == limit)
     }
 
     /// With "Quit app" on, an archive queued while the app waits to quit is extracted whole:
-    /// the app quits only once it's done, and once.
+    /// the app quits only once it's done, 3 seconds after, by the clock, and once.
     @Test
     func quitsOnlyOnceEveryArchiveIsExtracted() async throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try Self.store(in: folder)
         store.set(true, forKey: Preferences.quitAfterExtraction.key)
+        let clock = TestClock()
         let quits = Mutex(0)
-        let release = Mutex(false)
-        // Timed by what the test lets happen, not by sleeps: a busy runner, as CI's, overslept
-        // them. The second extracts until it's let go, and the app waits long enough to quit
-        // for the test to queue it in that time, however slow it is.
-        let quitDelay = Duration.seconds(2)
+        let (quit, quitting) = AsyncStream<Void>.makeStream()
+        let gate = Gate()
         let state = ArchivesState(
-            store: store, quitDelay: quitDelay, terminate: { quits.withLock { $0 += 1 } },
+            store: store, clock: clock,
+            terminate: {
+                quits.withLock { $0 += 1 }
+                quitting.yield()
+            },
             extract: { url, _, _, _ in
-                while url.lastPathComponent == "second.zip", !release.withLock({ $0 }) {
-                    try? await Task.sleep(for: .milliseconds(10))
+                if url.lastPathComponent == "second.zip" {
+                    await gate.pass()
                 }
                 return .success(url.deletingPathExtension())
             })
 
         state.enqueue(folder.appending(path: "first.zip"))
-        try await Self.wait { state.hasCompleted }
-        let completed = ContinuousClock.now
-        // While the app waits to quit.
-        try await Task.sleep(for: .milliseconds(50))
+        await Self.until { state.hasCompleted }
+        #expect(state.isWaitingToQuit)
+        await clock.sleeping()
+
         state.enqueue(folder.appending(path: "second.zip"))
+        #expect(!state.isWaitingToQuit)
         // Past when it would have quit, while the second extracts.
-        try await Task.sleep(until: completed + quitDelay + .milliseconds(300), clock: .continuous)
-        #expect(quits.withLock { $0 } == 0)
+        clock.advance(by: .seconds(3))
         #expect(state.items.last?.status == .extracting)
 
-        release.withLock { $0 = true }
-        try await Self.wait { quits.withLock { $0 } > 0 }
+        gate.open()
+        await Self.until { state.hasCompleted }
+        #expect(state.isWaitingToQuit)
+        await clock.sleeping()
+        clock.advance(by: .seconds(3) - .nanoseconds(1))
+        #expect(clock.sleepers == 1)
+        clock.advance(by: .nanoseconds(1))
+        var quitsTold = quit.makeAsyncIterator()
+        await quitsTold.next()
+
         #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
-        try await Task.sleep(for: .milliseconds(300))
         #expect(quits.withLock { $0 } == 1)
+        #expect(!state.isWaitingToQuit)
+        #expect(clock.sleepers == 0)
     }
 
-    /// With "Quit app" on, the app doesn't quit after its extractions while Settings is open,
-    /// where "Quit app" may be turned off, and does after the next with Settings closed.
+    /// With "Quit app" on, the app doesn't wait to quit after its extractions while Settings is
+    /// open, where "Quit app" may be turned off, and quits after the next with Settings closed.
     @Test
     func doesNotQuitWhileSettingsIsOpen() async throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = try Self.store(in: folder)
-        store.set(true, forKey: Preferences.quitAfterExtraction.key)
-        let quits = Mutex(0)
-        let quitDelay = Duration.milliseconds(100)
-        let state = ArchivesState(
-            store: store, quitDelay: quitDelay, terminate: { quits.withLock { $0 += 1 } },
-            extract: { url, _, _, _ in .success(url.deletingPathExtension()) })
-
-        state.isSettingsOpen = true
-        state.enqueue(folder.appending(path: "first.zip"))
-        try await Self.wait { state.hasCompleted }
-        try await Task.sleep(for: quitDelay + .milliseconds(300))
-        #expect(quits.withLock { $0 } == 0)
-
-        state.isSettingsOpen = false
-        state.enqueue(folder.appending(path: "second.zip"))
-        try await Self.wait { quits.withLock { $0 } > 0 }
+        try await Self.doesNotQuit(while: { $0.isSettingsOpen = $1 })
     }
 
-    /// With "Quit app" on, the app doesn't quit after its extractions while an update is offered
-    /// in the main window, whose button restarts into it, and does after the next once it's not.
+    /// With "Quit app" on, the app doesn't wait to quit after its extractions while an update is
+    /// offered in the main window, whose button restarts into it, and quits after the next once
+    /// it's not.
     @Test
     func doesNotQuitWhileAnUpdateIsOffered() async throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await Self.doesNotQuit(while: { $0.isUpdateOffered = $1 })
+    }
+
+    /// Doesn't wait to quit after the first archive while `setting` is set, and quits after the
+    /// second once it isn't.
+    static func doesNotQuit(while setting: (ArchivesState, Bool) -> Void) async throws {
+        let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try Self.store(in: folder)
         store.set(true, forKey: Preferences.quitAfterExtraction.key)
-        let quits = Mutex(0)
-        let quitDelay = Duration.milliseconds(100)
+        let clock = TestClock()
+        let (quit, quitting) = AsyncStream<Void>.makeStream()
         let state = ArchivesState(
-            store: store, quitDelay: quitDelay, terminate: { quits.withLock { $0 += 1 } },
+            store: store, clock: clock, terminate: { quitting.yield() },
             extract: { url, _, _, _ in .success(url.deletingPathExtension()) })
 
-        state.isUpdateOffered = true
+        setting(state, true)
         state.enqueue(folder.appending(path: "first.zip"))
-        try await Self.wait { state.hasCompleted }
-        try await Task.sleep(for: quitDelay + .milliseconds(300))
-        #expect(quits.withLock { $0 } == 0)
+        await Self.until { state.hasCompleted }
+        #expect(!state.isWaitingToQuit)
 
-        state.isUpdateOffered = false
+        setting(state, false)
         state.enqueue(folder.appending(path: "second.zip"))
-        try await Self.wait { quits.withLock { $0 } > 0 }
+        await Self.until { state.hasCompleted }
+        #expect(state.isWaitingToQuit)
+        await clock.sleeping()
+        clock.advance(by: .seconds(3))
+        var quitsTold = quit.makeAsyncIterator()
+        await quitsTold.next()
     }
 
     /// Stopping, as the app quits, cancels what's extracting, starts nothing more, and says it's
     /// done once every extraction has ended.
     @Test
     func stopsWhenTheAppQuits() async throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let started = Mutex(0)
         let ended = Mutex(0)
+        let (starts, starting) = AsyncStream<Void>.makeStream()
+        // A clock that never moves: what sleeps on it, extracts until it's cancelled.
+        let never = TestClock()
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: 2,
             extract: { url, _, _, _ in
                 started.withLock { $0 += 1 }
                 defer { ended.withLock { $0 += 1 } }
+                starting.yield()
                 do {
-                    try await Task.sleep(for: .seconds(30))
+                    try await never.sleep(for: .seconds(1))
                     return .success(url.deletingPathExtension())
                 } catch {
                     return .failure(.archive(.cancelled))
@@ -798,14 +824,17 @@ struct QueueTests {
             })
 
         state.enqueue((0..<4).map { folder.appending(path: "archive \($0).zip") })
-        try await Self.wait { started.withLock { $0 } == 2 }
+        var startsTold = starts.makeAsyncIterator()
+        await startsTold.next()
+        await startsTold.next()
         #expect(state.isExtracting)
-        let stopped = Mutex(false)
+        let (stopped, stopping) = AsyncStream<Void>.makeStream()
         state.stop {
-            stopped.withLock { $0 = true }
+            stopping.yield()
         }
         state.enqueue(folder.appending(path: "later.zip"))
-        try await Self.wait { stopped.withLock { $0 } }
+        var stops = stopped.makeAsyncIterator()
+        await stops.next()
 
         #expect(ended.withLock { $0 } == 2)
         #expect(started.withLock { $0 } == 2)
@@ -818,11 +847,10 @@ struct QueueTests {
     /// one waiting or extracting isn't queued twice.
     @Test
     func queuesAnArchiveAgainOnceItsDone() async throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let calls = Mutex([String: Int]())
+        let gate = Gate()
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: 1,
             extract: { url, _, _, _ in
@@ -832,7 +860,7 @@ struct QueueTests {
                     return calls[name, default: 0]
                 }
                 if name == "slow.zip" {
-                    try? await Task.sleep(for: .milliseconds(300))
+                    await gate.pass()
                 }
                 return name == "failing.zip" && call == 1
                     ? .failure(.archive(.encrypted)) : .success(url.deletingPathExtension())
@@ -841,7 +869,7 @@ struct QueueTests {
         let slow = folder.appending(path: "slow.zip")
 
         state.enqueue(failing)
-        try await Self.wait { state.hasCompleted }
+        await Self.until { state.hasCompleted }
         #expect(state.hasErrors)
 
         state.enqueue(slow)
@@ -852,58 +880,51 @@ struct QueueTests {
         #expect(state.items.map(\.url) == [slow, failing])
         #expect(state.items.map(\.status) == [.extracting, .pending])
 
-        try await Self.wait { state.hasCompleted }
+        gate.open()
+        await Self.until { state.hasCompleted }
         #expect(!state.hasErrors)
         #expect(calls.withLock { $0 } == ["failing.zip": 2, "slow.zip": 1])
     }
 
-    /// An archive extracting has its own progress, as its extraction tells it, which only goes
-    /// forward, and isn't changed once it's done.
+    /// An archive extracting has its own progress, as its extraction tells it.
     @Test
-    func keepsEachArchivesProgress() async throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "ArchivesTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    func showsEachArchivesProgress() async throws {
+        let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let release = Mutex(false)
-        let tellers = Mutex<[@Sendable (Double) -> Void]>([])
+        let gate = Gate()
         let state = ArchivesState(
             store: try Self.store(in: folder), limit: 2,
             extract: { url, _, _, onProgress in
-                tellers.withLock { $0.append(onProgress) }
-                let share = url.lastPathComponent == "first.zip" ? 0.25 : 0.5
-                onProgress(share)
-                onProgress(share / 2)
-                while !release.withLock({ $0 }) {
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
+                onProgress(url.lastPathComponent == "first.zip" ? 0.25 : 0.5)
+                await gate.pass()
                 return .success(url.deletingPathExtension())
             })
 
         state.enqueue([folder.appending(path: "first.zip"), folder.appending(path: "second.zip")])
-        try await Self.wait { state.items.map(\.progress) == [0.25, 0.5] }
-        // Told less later, still as far as it was.
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(state.items.map(\.progress) == [0.25, 0.5])
+        await Self.until { state.items.map(\.progress) == [0.25, 0.5] }
 
-        release.withLock { $0 = true }
-        try await Self.wait { state.hasCompleted }
-        for tell in tellers.withLock({ $0 }) {
-            tell(1)
-        }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
-        #expect(state.items.map(\.progress) == [0.25, 0.5])
+        gate.open()
+        await Self.until { state.hasCompleted }
     }
 
-    /// Waits up to 10 seconds for `condition`.
-    static func wait(for condition: () -> Bool) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(10)
-        while !condition(), clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(condition())
+    /// An archive's progress only goes forward, as what its extraction tells arrives in tasks of
+    /// its own, in any order, and isn't changed once it's done.
+    @Test
+    func keepsProgressOnlyForward() throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = ArchivesState(store: try Self.store(in: folder))
+        state.items = [
+            ArchiveItem(url: folder.appending(path: "first.zip"), status: .extracting),
+            ArchiveItem(url: folder.appending(path: "second.zip"), status: .success(destination: folder.path)),
+        ]
+        let (extracting, done) = (state.items[0].id, state.items[1].id)
+
+        state.setProgress(0.5, of: extracting)
+        state.setProgress(0.25, of: extracting)
+        state.setProgress(1, of: done)
+
+        #expect(state.items.map(\.progress) == [0.5, nil])
     }
 
     /// The limit is one fewer than the Mac's active cores, and at least one.

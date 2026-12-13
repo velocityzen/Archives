@@ -99,6 +99,14 @@ public enum ExtractionProcess {
     /// has gone, as a quit or a crash takes it. Either way it's finished as a cancelled one is,
     /// rather than ended by SIGPIPE.
     public static func serve(_ arguments: [String]) -> Int32? {
+        serve(arguments, input: STDIN_FILENO, output: STDOUT_FILENO, clock: ContinuousClock())
+    }
+
+    /// Serves as ``serve(_:)`` does, reading `input` in place of standard input and writing
+    /// `output` in place of standard output, and saying it's alive by `clock`: tests move it.
+    static func serve<C: Clock<Duration>>(_ arguments: [String], input: Int32, output file: Int32, clock: C)
+        -> Int32?
+    {
         guard arguments.count > 1, arguments[1] == argument else {
             return nil
         }
@@ -107,19 +115,19 @@ public enum ExtractionProcess {
         else {
             return EX_USAGE
         }
-        _ = fcntl(STDOUT_FILENO, F_SETNOSIGPIPE, 1)
+        _ = fcntl(file, F_SETNOSIGPIPE, 1)
 
         let cancellation = Cancellation()
-        if readByte(STDIN_FILENO) == nil {
+        if readByte(input) == nil {
             cancellation.cancel()
         } else {
             Thread.detachNewThread {
-                while readByte(STDIN_FILENO) != nil {}
+                while readByte(input) != nil {}
                 cancellation.cancel()
             }
         }
 
-        let output = Output(cancellation: cancellation)
+        let output = Output(file: file, clock: clock, cancellation: cancellation)
         let extraction = Extraction(
             source: arguments[2],
             format: format,
@@ -165,16 +173,21 @@ public enum ExtractionProcess {
         }
     }
 
-    /// Writes messages to standard output, `alive` no more than every quarter second.
+    /// Writes messages to `file`, `alive` no more than every quarter second by `clock`.
     ///
     /// Each entry is written as it comes, before the entry is: when the helper is ended, the app
     /// quarantines what it was told of, which has to be everything written. A message that
     /// can't be written cancels the extraction: no one's left to read it.
-    private final class Output: Sendable {
-        private let lastAlive = Mutex(ContinuousClock.now)
+    private final class Output<C: Clock<Duration>>: Sendable {
+        private let file: Int32
+        private let clock: C
+        private let lastAlive: Mutex<C.Instant>
         private let cancellation: Cancellation
 
-        init(cancellation: Cancellation) {
+        init(file: Int32, clock: C, cancellation: Cancellation) {
+            self.file = file
+            self.clock = clock
+            self.lastAlive = Mutex(clock.now)
             self.cancellation = cancellation
         }
 
@@ -202,7 +215,7 @@ public enum ExtractionProcess {
         private func write(_ bytes: UnsafeRawBufferPointer) {
             var offset = 0
             while offset < bytes.count {
-                let wrote = Darwin.write(STDOUT_FILENO, bytes.baseAddress! + offset, bytes.count - offset)
+                let wrote = Darwin.write(file, bytes.baseAddress! + offset, bytes.count - offset)
                 if wrote < 0 {
                     guard errno == EINTR else {
                         cancellation.cancel()
@@ -216,9 +229,9 @@ public enum ExtractionProcess {
 
         /// Says it's alive, and how much of the archive has been `read`, if it's due.
         func alive(read: Int64?) {
-            let now = ContinuousClock.now
+            let now = clock.now
             let due = lastAlive.withLock { last in
-                guard now - last >= .milliseconds(250) else { return false }
+                guard last.duration(to: now) >= .milliseconds(250) else { return false }
                 last = now
                 return true
             }
@@ -229,6 +242,55 @@ public enum ExtractionProcess {
     }
 
     // MARK: - The app
+
+    /// Why the app ended its helper.
+    enum Ending: Equatable {
+        case cancelled
+        case stalled
+    }
+
+    /// When the app ends its helper, from what it has heard and when: half a second after the
+    /// extraction is cancelled, as a helper that's asked to stop may not, or once it has heard
+    /// nothing from the helper for `stalledAfter`. It reads no clock: the loop that watches the
+    /// helper reads one once each time round, and tells it the time it read.
+    struct Watch<Instant: InstantProtocol> where Instant.Duration == Duration {
+        /// How long a helper that's been asked to stop has to stop, before it's ended.
+        static var grace: Duration { .milliseconds(500) }
+
+        let stalledAfter: Duration
+        private var lastHeard: Instant
+        private(set) var cancelled: Instant?
+
+        /// A watch on a helper started at `start`, which hasn't said anything yet.
+        init(stalledAfter: Duration, from start: Instant) {
+            self.stalledAfter = stalledAfter
+            self.lastHeard = start
+        }
+
+        /// The helper told something at `now`.
+        mutating func heard(at now: Instant) {
+            lastHeard = now
+        }
+
+        /// The extraction was cancelled at `now`, or before, if it was already.
+        mutating func cancel(at now: Instant) {
+            if cancelled == nil {
+                cancelled = now
+            }
+        }
+
+        /// Why the helper is ended at `now`, or `nil` while it isn't: cancelled, once that's
+        /// due, whether or not it has stalled too.
+        func ending(at now: Instant) -> Ending? {
+            if let cancelled, cancelled.duration(to: now) >= Self.grace {
+                return .cancelled
+            }
+            if lastHeard.duration(to: now) >= stalledAfter {
+                return .stalled
+            }
+            return nil
+        }
+    }
 
     /// Extracts `source`, a file of `format`, into `destination`, a folder that exists, in a new
     /// process running `helper`, as ``Extractor/extract(_:as:into:onEntry:onProgress:)``
@@ -252,6 +314,23 @@ public enum ExtractionProcess {
         onEntry: @escaping @Sendable (String) -> Void = { _ in },
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> Result<Void, ArchiveError> {
+        await extract(
+            source, as: format, into: destination, helper: helper, stalledAfter: stalledAfter,
+            clock: ContinuousClock(), onEntry: onEntry, onProgress: onProgress)
+    }
+
+    /// Extracts as ``extract(_:as:into:helper:stalledAfter:onEntry:onProgress:)`` does, timing
+    /// the helper by `clock`: tests move it.
+    static func extract<C: Clock<Duration>>(
+        _ source: URL,
+        as format: ArchiveFormat,
+        into destination: URL,
+        helper: URL,
+        stalledAfter: Duration = .seconds(30),
+        clock: C,
+        onEntry: @escaping @Sendable (String) -> Void = { _ in },
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async -> Result<Void, ArchiveError> {
         let cancellation = Cancellation()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -262,6 +341,7 @@ public enum ExtractionProcess {
                         destination: destination.path,
                         helper: helper.path,
                         stalledAfter: stalledAfter,
+                        clock: clock,
                         onEntry: onEntry,
                         onProgress: onProgress,
                         cancellation: cancellation
@@ -276,21 +356,16 @@ public enum ExtractionProcess {
 
     /// One extraction in a helper, run on one thread: it starts the helper, reads what it tells,
     /// and ends it when it's cancelled or stalls.
-    private struct Run {
+    private struct Run<C: Clock<Duration>> {
         let source: String
         let format: ArchiveFormat
         let destination: String
         let helper: String
         let stalledAfter: Duration
+        let clock: C
         let onEntry: @Sendable (String) -> Void
         let onProgress: (@Sendable (Double) -> Void)?
         let cancellation: Cancellation
-
-        /// Why the helper was ended.
-        private enum Ending {
-            case cancelled
-            case stalled
-        }
 
         func run() -> Result<Void, ArchiveError> {
             var input: [Int32] = [-1, -1]
@@ -333,8 +408,7 @@ public enum ExtractionProcess {
             var entries = Set<String>()
             var finished: ArchiveError??
             var ending: Ending?
-            var lastHeard = ContinuousClock.now
-            var cancelledAt: ContinuousClock.Instant?
+            var watch = Watch(stalledAfter: stalledAfter, from: clock.now)
             // How the helper ended, once it has, which the pipe ending may not tell: a process it
             // started can hold it open.
             var exited: Int32?
@@ -345,14 +419,15 @@ public enum ExtractionProcess {
                 var readable = pollfd(fd: output[0], events: Int16(POLLIN), revents: 0)
                 // Once it has ended, only what it wrote before is left to read.
                 let ready = poll(&readable, 1, exited == nil ? 100 : 0)
-                let now = ContinuousClock.now
+                // Once each time round, before it's decided whether to end the helper.
+                let now = clock.now
                 if ready > 0 {
                     let count = read(output[0], &buffer, buffer.count)
                     if count == 0 || (count < 0 && errno != EINTR && errno != EAGAIN) {
                         break
                     }
                     if count > 0 {
-                        lastHeard = now
+                        watch.heard(at: now)
                         reader.read(buffer[..<count]) { message in
                             switch message {
                                 case .entry(let path):
@@ -381,8 +456,8 @@ public enum ExtractionProcess {
                     }
                 }
 
-                if cancellation.isCancelled, cancelledAt == nil {
-                    cancelledAt = now
+                if cancellation.isCancelled, watch.cancelled == nil {
+                    watch.cancel(at: now)
                     if request >= 0 {
                         close(request)
                         request = -1
@@ -390,14 +465,9 @@ public enum ExtractionProcess {
                 }
                 // Even once it has said it's finished, as it may not end then; never once it has
                 // ended, as its pid may be another process's by then.
-                if ending == nil, exited == nil {
-                    if let cancelledAt, now - cancelledAt >= .milliseconds(500) {
-                        ending = .cancelled
-                        kill(process, SIGKILL)
-                    } else if now - lastHeard >= stalledAfter {
-                        ending = .stalled
-                        kill(process, SIGKILL)
-                    }
+                if ending == nil, exited == nil, let end = watch.ending(at: now) {
+                    ending = end
+                    kill(process, SIGKILL)
                 }
             }
             if request >= 0 {
@@ -408,7 +478,7 @@ public enum ExtractionProcess {
 
             if let finished {
                 // Cancelled before it said it was done: cancelled, as the task asked.
-                if cancelledAt != nil {
+                if watch.cancelled != nil {
                     return .failure(.cancelled)
                 }
                 if let failure = finished {

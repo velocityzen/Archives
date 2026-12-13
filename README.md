@@ -4,11 +4,11 @@
 
 # Archives
 
-Archives is a macOS app that extracts archives. To extract an archive, drop it on the window or double-click it.
+Archives is a macOS app that extracts archives. It extracts every format with the libarchive library that macOS includes, so you do not install anything.
 
 ## Download
 
-Download the [latest DMG from the GitHub releases page](https://github.com/velocityzen/Archives/releases/latest/download/Archives.dmg).
+Download the [latest DMG from the GitHub releases page](https://github.com/velocityzen/Archives/releases/latest/download/Archives.dmg). Archives checks for updates and shows a new version in its window. In Settings, you can turn off the automatic checks and downloads.
 
 ## Supported Formats
 
@@ -24,43 +24,29 @@ Download the [latest DMG from the GitHub releases page](https://github.com/veloc
 | Gzip | `.gz` |
 | Bzip2 | `.bz2` |
 
-ArchiveKit (the Swift package in `ArchiveKit/`) extracts all formats. It uses the libarchive library that macOS includes, so you do not install anything.
+## Extracting Archives
+
+To extract archives, drop them on the window. You can also click the empty window and choose them, or open them with Archives from Finder.
+
+To extract an archive with a double-click, make Archives the default app for its format. In Finder, select the archive and choose File > Get Info. Under "Open with", choose Archives, then click Change All.
 
 If an archive holds several items, Archives extracts them into a new folder next to the archive. The folder has the name of the archive without its extension. If an archive holds a single folder, Archives puts that folder next to the archive, with no new folder around it. A single file also goes next to the archive, unless "New folder for a single file" is on in Settings.
 
+If you drop several archives together, Archives extracts them at the same time. The number of extractions at one time is at most the number of cores in the Mac, minus one.
+
+When all the archives extract with no errors, Archives quits after 3 seconds. To keep it open, turn off "Quit app" in Settings. Archives does not quit while Settings is open or while it shows an update. To move each archive to the Trash after it extracts, turn on "Move archive to Trash".
+
 Quarantine is the macOS flag that makes Gatekeeper examine a downloaded file. If an archive is quarantined, Archives also quarantines each item that it extracts from it. An entry (one item in an archive) can try to write outside the destination folder through `..` or a symlink. If an entry does this, the extraction stops.
 
-A `.gz` file ends with a CRC, a checksum of its data. libarchive does not compare the data with this CRC, but ArchiveKit does. If they do not match, the extraction fails, as it does with `gunzip`.
+## Support
 
-ArchiveKit does not compare the CRC of a `.tar.gz` file. When `cat` joins `.gz` files, it makes one `.gz` file with several members (compressed parts). ArchiveKit also does not compare the CRC of a `.gz` file like this. The CRC at the end of such a file applies only to its last member. Thus a damaged file of these two types can extract without an error, as it does with `tar`.
-
-If you drop several archives together, Archives extracts them at the same time. The number of extractions at one time is at most the number of cores in the Mac, minus one. Each archive extracts in a separate helper process, which is the executable of the app itself, started to extract. If a helper process stops making progress, Archives ends it.
-
-The umask is the mask that sets the default permissions of new files in a process. libarchive sets the umask of its process to 0 and then back. Because libarchive runs in the helper process, the umask of the app never changes.
+To ask a question or report a problem, use the [support form](https://2dubs.com/support?app=Archives). The Help menu of the app opens it too. Archives follows the [privacy policy on 2dubs.com](https://2dubs.com/privacy-policy).
 
 ## Building
 
 To build Archives, you need macOS 27 and Xcode 27. Open `Archives.xcodeproj` in Xcode. Then build the `Archives` scheme.
 
-ArchiveKit has its own tests. To run them, run this command in the root folder of the repository:
-
-```bash
-swift test --package-path ArchiveKit
-```
-
-By default, the tests run in the test process. To run all of them through a helper process, as the app does, set `ARCHIVEKIT_TESTS_IN_HELPER`:
-
-```bash
-ARCHIVEKIT_TESTS_IN_HELPER=1 swift test --package-path ArchiveKit
-```
-
-The benchmarks are in `ArchiveKit/Benchmarks`, which is a separate Swift package. They measure how ArchiveKit extracts archives of each shape and format, in the benchmark process and in a helper process. For comparison, they also measure libarchive alone and `tar`. To run them, run this command in the `ArchiveKit/Benchmarks` folder:
-
-```bash
-swift package benchmark
-```
-
-CI (the GitHub Actions workflows of this repository) compares the benchmarks of each change with those of the commit before it. If a count of allocations, ARC operations (retains and releases), or system calls becomes worse, CI fails. [ArchiveKit/Benchmarks/README.md](ArchiveKit/Benchmarks/README.md) tells you how to compare the benchmarks before and after a change. It also tells you how to find where the time goes.
+ArchiveKit, the Swift package in `ArchiveKit/`, extracts the archives. [ArchiveKit/README.md](ArchiveKit/README.md) tells you how it extracts, and how to test and benchmark it.
 
 ## Adding New File Formats
 

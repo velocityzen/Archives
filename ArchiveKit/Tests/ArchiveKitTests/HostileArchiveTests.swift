@@ -953,6 +953,21 @@ struct ProcessTests {
         #expect(result.failure == .cancelled)
     }
 
+    /// A helper that closes its output and goes on running, and isn't cancelled, is ended as
+    /// stalled once it has said nothing for the time it may be silent, as any helper is. It
+    /// sleeps 5 seconds, so one the app doesn't end ends by itself, and fails the test.
+    @Test
+    func endsAHelperThatClosesItsOutputAsStalled() async throws {
+        let sandbox = Sandbox()
+        let helper = try helper("exec 1>&-\nexec /bin/sleep 5", in: sandbox)
+        let archive = try archive(in: sandbox)
+
+        let result = await ExtractionProcess.extract(
+            archive, as: .zip, into: sandbox.destination, helper: helper, stalledAfter: .milliseconds(200))
+
+        #expect(result.failure == .stalled)
+    }
+
     /// A helper that says nothing for the 30 seconds it may be silent, by the clock, is ended,
     /// stalled, and what it said it wrote and the destination get the archive's quarantine,
     /// which it didn't give them.

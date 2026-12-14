@@ -302,10 +302,11 @@ public enum ExtractionProcess {
     /// helper to stop, and ends it if it hasn't within half a second; so does hearing nothing
     /// from it for `stalledAfter`, with ``ArchiveError/stalled``. A helper that has said it's
     /// finished and doesn't end is ended the same way, and the extraction is what it said, or
-    /// cancelled. An extraction that's ended keeps what it wrote, and when `source` is
-    /// quarantined, what it was told of gets the quarantine, but folders don't get their entries'
-    /// modes and times. Only a path EntryPath makes is told and quarantined: a helper gone wrong
-    /// can tell any, such as "..", which would name a folder outside the destination.
+    /// cancelled. So is one that closes its output and goes on running. An extraction that's
+    /// ended keeps what it wrote, and when `source` is quarantined, what it was told of gets the
+    /// quarantine, but folders don't get their entries' modes and times. Only a path EntryPath
+    /// makes is told and quarantined: a helper gone wrong can tell any, such as "..", which would
+    /// name a folder outside the destination.
     public static func extract(
         _ source: URL,
         as format: ArchiveFormat,
@@ -415,17 +416,35 @@ public enum ExtractionProcess {
             var exited: Int32?
             var reader = Reader()
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            // Whether its output is still open: a helper can close it and go on running, and
+            // then only the watch ends it.
+            var reading = true
+            // How long to wait for it to end once its output is closed, in milliseconds: none at
+            // first, as one that closes it as it exits is about to end, then longer.
+            var pause: Int32 = 0
 
             while true {
-                var readable = pollfd(fd: output[0], events: Int16(POLLIN), revents: 0)
-                // Once it has ended, only what it wrote before is left to read.
-                let ready = poll(&readable, 1, exited == nil ? 100 : 0)
+                let ready: Int32
+                if reading {
+                    var readable = pollfd(fd: output[0], events: Int16(POLLIN), revents: 0)
+                    // Once it has ended, only what it wrote before is left to read.
+                    ready = poll(&readable, 1, exited == nil ? 100 : 0)
+                } else if exited != nil {
+                    break
+                } else {
+                    ready = poll(nil, 0, pause)
+                    pause = pause == 0 ? 1 : min(2 * pause, 100)
+                }
                 // Once each time round, before it's decided whether to end the helper.
                 let now = clock.now
                 if ready > 0 {
                     let count = read(output[0], &buffer, buffer.count)
                     if count == 0 || (count < 0 && errno != EINTR && errno != EAGAIN) {
-                        break
+                        // All it wrote is read. One still running is watched until it ends.
+                        guard exited == nil else {
+                            break
+                        }
+                        reading = false
                     }
                     if count > 0 {
                         watch.heard(at: now)

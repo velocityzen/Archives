@@ -201,6 +201,8 @@ struct Extraction {
             var hardlinks: Hardlink?
             // Whether a block of an entry's data has been read: see progress(_:hasData:).
             var hasData = false
+            // Whether a symlink has been written, which a later folder entry replaces.
+            var wroteSymlink = false
 
             // `order` is the entry's place among the archive's entries.
             func extract(_ entry: OpaquePointer, order: Int) -> Result<Void, ArchiveError> {
@@ -226,6 +228,12 @@ struct Extraction {
                             return link(
                                 entry, from: reader, at: relative, to: target, with: linking,
                                 hasData: &hasData)
+                        }
+                        let type = archive_entry_filetype(entry)
+                        if type == mode_t(S_IFLNK) {
+                            wroteSymlink = true
+                        } else if wroteSymlink, type == mode_t(S_IFDIR) {
+                            Self.removeSymlink(at: entry)
                         }
                         return write(
                             entry, from: reader, to: writer, path: relative, quarantine: quarantine,
@@ -318,6 +326,20 @@ struct Extraction {
                             return Placed(path: relative, hardlink: target)
                         }
                     }
+        }
+    }
+
+    /// Removes the symlink at the entry's path, if one is there, as tar does before it makes a
+    /// folder there: libarchive, given an absolute path, takes a symlink to a folder for the
+    /// folder, and keeps it. AT_SYMLINK_NOFOLLOW_ANY fails on a symlink on the way, so nothing
+    /// outside the destination is reached: libarchive refuses such an entry.
+    private static func removeSymlink(at entry: OpaquePointer) {
+        guard let path = archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry) else {
+            return
+        }
+        var status = stat()
+        if fstatat(AT_FDCWD, path, &status, AT_SYMLINK_NOFOLLOW_ANY) == 0, status.st_mode & S_IFMT == S_IFLNK {
+            unlinkat(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW_ANY)
         }
     }
 

@@ -100,6 +100,53 @@ struct HostileArchiveTests {
         }
     }
 
+    /// A folder entry at an earlier symlink's path, spelled as the symlink is or another way the
+    /// file system takes as one, replaces the symlink with a folder, as tar does, whether it
+    /// points to a folder in the destination or out of it: what's under the folder is written
+    /// in it, and nothing where the symlink pointed.
+    @Test(arguments: [("a", "b"), ("A", "b"), ("a", "OUTSIDE")])
+    func replacesASymlinkWithAFolder(_ link: String, _ target: String) async throws {
+        let sandbox = Sandbox()
+        let target = target == "OUTSIDE" ? sandbox.outsideFolder.path : target
+        let outside = Disk.items(under: sandbox.outsideFolder)
+
+        try await extract(
+            [
+                Entry(path: link, kind: .symlink(target)),
+                Entry(path: "b", kind: .directory),
+                Entry(path: "a", kind: .directory),
+                Entry(path: "a/f", kind: .file(Array("f".utf8))),
+            ], in: sandbox
+        ).get()
+
+        #expect(
+            Disk.items(under: sandbox.destination) == [
+                Item(path: "a", kind: .directory), Item(path: "b", kind: .directory),
+                Item(path: "a/f", kind: .file(contents: Array("f".utf8), executable: false)),
+            ])
+        #expect(Disk.items(under: sandbox.outsideFolder) == outside)
+    }
+
+    /// A folder entry through an earlier symlink out of the destination fails, and what's where
+    /// it names is left as it is, a symlink there too: only a symlink in the destination is
+    /// replaced by a folder.
+    @Test
+    func leavesASymlinkThatAFolderEntryNamesThroughASymlink() async throws {
+        let sandbox = Sandbox()
+        try FileManager.default.createSymbolicLink(
+            atPath: sandbox.outsideFolder.appendingPathComponent("x").path, withDestinationPath: "canary")
+        let outside = Disk.items(under: sandbox.outsideFolder)
+
+        let result = try await extract(
+            [
+                Entry(path: "l", kind: .symlink(sandbox.outsideFolder.path)),
+                Entry(path: "l/x", kind: .directory),
+            ], in: sandbox)
+
+        #expect(!result.isSuccess, "\(result)")
+        #expect(Disk.items(under: sandbox.outsideFolder) == outside)
+    }
+
     /// A setuid executable extracts without its setuid bit.
     @Test
     func dropsSetuid() async throws {

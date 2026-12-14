@@ -136,6 +136,16 @@ struct FormatTests {
         #expect(message.contains("CRC"), "\(message)")
     }
 
+    /// A name's extension is found by its bytes: a character that makes one Character with the
+    /// dot after it, as U+0600 does, still leaves the dot and the extension after it.
+    @Test
+    func findsAnExtensionAfterACharacterThatJoinsItsDot() {
+        #expect(ArchiveFormat.format(forFilename: "\u{600}.7z") == .sevenZip)
+        #expect(ArchiveFormat.format(forFilename: "\u{600}.TAR.GZ") == .tarGz)
+        #expect(ArchiveFormat.gzip.outputName(forFilename: "\u{600}.gz") == "\u{600}")
+        #expect(ArchiveFormat.gzip.outputName(forFilename: "a\u{301}.Gz") == "a\u{301}")
+    }
+
     /// A .gz whose data doesn't match the CRC in its trailer fails as unreadable, as gunzip
     /// fails it, though libarchive doesn't check it: one with a byte of its data changed, stored
     /// so that inflating doesn't find it, and one with a byte of its CRC changed.

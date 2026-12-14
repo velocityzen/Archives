@@ -95,8 +95,8 @@ extension ArchiveFormat {
         .zip, .sevenZip, .rar, .tar, .tarGz, .tarBz2, .tarXz, .gzip, .bzip2,
     ]
 
-    /// The format of a file named `filename`: the one with the longest extension the name ends
-    /// with, after a dot and in any case, so `a.tar.gz` is a .tar.gz, not a .gz.
+    /// The format of a file named `filename`: the one with the longest extension the name's
+    /// bytes end with, after a dot and in any case, so `a.tar.gz` is a .tar.gz, not a .gz.
     public static func format(forFilename filename: String) -> ArchiveFormat? {
         all
             .flatMap { format in format.fileExtensions.map { (format, $0) } }
@@ -106,13 +106,15 @@ extension ArchiveFormat {
     }
 
     /// The name a compressed file named `filename` is extracted as: `filename` without the
-    /// format's extension it ends with. A name that would be empty, `.` or `..` stays as it is.
+    /// bytes of the format's extension it ends with, and the dot before it. A name that would be
+    /// empty, `.` or `..` stays as it is.
     public func outputName(forFilename filename: String) -> String {
+        // Cut before the dot, which is ASCII, what's left is whole UTF-8.
         let stripped =
             fileExtensions
             .filter { filename.hasFileExtension($0) }
             .max { $0.count < $1.count }
-            .map { String(filename.dropLast($0.count + 1)) }
+            .map { String(decoding: filename.utf8.dropLast($0.utf8.count + 1), as: UTF8.self) }
 
         guard let stripped, !["", ".", ".."].contains(stripped) else {
             return filename
@@ -122,11 +124,27 @@ extension ArchiveFormat {
 }
 
 extension String {
-    /// Whether the name ends with a dot and `fileExtension`, in any case. Extensions are ASCII,
-    /// so the comparison is of the name's last characters, each lowercased.
+    /// Whether the name's bytes end with a dot and `fileExtension`, which is lowercase ASCII,
+    /// each letter in either case, as the Finder reads an extension. Compared by bytes, not by
+    /// Characters: a character such as U+0600 makes one Character with the dot after it, which
+    /// is still the dot before the extension.
     fileprivate func hasFileExtension(_ fileExtension: String) -> Bool {
-        let suffix = self.suffix(fileExtension.count + 1)
-        return suffix.count == fileExtension.count + 1
-            && suffix.lowercased() == "." + fileExtension
+        let name = utf8
+        let wanted = fileExtension.utf8
+        guard name.count > wanted.count else {
+            return false
+        }
+        var index = name.index(name.endIndex, offsetBy: -(wanted.count + 1))
+        guard name[index] == UInt8(ascii: ".") else {
+            return false
+        }
+        for byte in wanted {
+            name.formIndex(after: &index)
+            let have = name[index]
+            guard (have >= UInt8(ascii: "A") && have <= UInt8(ascii: "Z") ? have | 0x20 : have) == byte else {
+                return false
+            }
+        }
+        return true
     }
 }

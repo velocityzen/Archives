@@ -85,7 +85,14 @@ struct Folder: Sendable {
 /// than PATH_MAX is reached too, and nothing is reached through a symlink: a symlink is
 /// quarantined itself. A folder's items are read with getattrlistbulk, many a call, and a name
 /// it doesn't list as it was given with fstatat. A folder is finished after everything in it.
-/// An item that isn't there, having failed before it was written, is left out.
+/// An item that isn't there, having failed before it was written, is left out, as is one whose
+/// name is too long to be there.
+///
+/// An item that can't be finished doesn't stop the rest: Finish goes on with every other item
+/// it can reach, and into a folder it could open but not quarantine, and fails with the first
+/// failure once it's done. So when one item of a hostile archive fails, the rest still get the
+/// quarantine. Only a folder that moved while the walk had it closed ends the walk, as what's
+/// left can't be reached safely: see ``Walk``.
 ///
 /// However deep the folders go, finishing them takes no more of the thread's stack, and keeps
 /// no more than ``openFolders`` of them open: see ``Walk``.
@@ -129,12 +136,12 @@ enum Finish {
         }
         defer { close(folder) }
 
-        if let quarantine {
-            guard fsetxattr(folder, Quarantine.attribute, quarantine, quarantine.count, 0, 0) == 0 else {
-                return .failure(.unquarantined(path: root, errno: errno))
-            }
+        var failure: ArchiveError?
+        if let quarantine, fsetxattr(folder, Quarantine.attribute, quarantine, quarantine.count, 0, 0) != 0 {
+            failure = .unquarantined(path: root, errno: errno)
         }
-        return Walk(quarantine: quarantine, onProgress: onProgress).finish(names, in: folder, at: root)
+        return Walk(quarantine: quarantine, onProgress: onProgress)
+            .finish(names, in: folder, at: root, failing: failure)
     }
 }
 
@@ -146,11 +153,14 @@ enum Finish {
 /// open, so the items in each are reached by name. Past ``Finish/openFolders``, the shallowest
 /// one open is closed, and once the walk comes back up to it, it's opened again as ".." of the
 /// folder that was in it. That has to be the folder it was when it was closed: one moved
-/// meanwhile fails the walk, rather than leading it anywhere else.
+/// meanwhile ends the walk, rather than leading it anywhere else. Any other failure is kept,
+/// the first one, and the walk goes on.
 ///
 /// The benchmarks count each retain, release and allocation. So each level is changed where
 /// it is on the stack, a name is moved rather than copied, a failure gives back its item's
 /// name for the path in its message, and an archive with no folder to enter makes no stack.
+/// What starting an item does only when it fails is in functions of its own, so the compiler
+/// inlines the rest: a call of its own costs a retain for each folder entered.
 private struct Walk {
     let quarantine: [UInt8]?
     let onProgress: () -> Void
@@ -199,6 +209,8 @@ private struct Walk {
         let mode: mode_t
         let current: mode_t
         let entry: Folder?
+        /// Why it couldn't be quarantined, if it couldn't: the walk still goes into it.
+        var unquarantined: Failure? = nil
     }
 
     /// Why an item failed, which becomes an ArchiveError once the walk puts in its path: the
@@ -218,8 +230,11 @@ private struct Walk {
     }
 
     /// Finishes what `names` holds under the destination, open as `root`, whose path is `path`,
-    /// for messages.
-    func finish(_ names: Names, in root: Int32, at path: String) -> Result<Void, ArchiveError> {
+    /// for messages, and fails with `failure`, if it's given one, or the first of its own.
+    func finish(_ names: Names, in root: Int32, at path: String, failing failure: ArchiveError?)
+        -> Result<Void, ArchiveError>
+    {
+        var failure = failure
         var destination = Cursor(names.destination, in: root)
         while let (name, item, listed) = destination.advance() {
             // The name is moved into the level of a folder the walk enters, or given back.
@@ -229,20 +244,23 @@ private struct Walk {
                 case .entered(let entered):
                     let destination = Level(
                         descriptor: root, cursor: destination, name: [], mode: 0, current: 0, entry: nil)
-                    return descend(into: entered, from: destination, of: names, at: path)
-                case .failed(let failure, let name):
-                    return .failure(failure.error(at: Self.path(path, EmptyCollection(), name)))
+                    return descend(into: entered, from: destination, of: names, at: path, failing: failure)
+                case .failed(let failed, let name):
+                    if failure == nil {
+                        failure = failed.error(at: Self.path(path, EmptyCollection(), name))
+                    }
             }
         }
-        return .success(())
+        return failure.map { .failure($0) } ?? .success(())
     }
 
     /// Finishes what's in `entered`, a folder in the `destination`, `entered` itself, and the
-    /// rest of the destination, as the walk goes down into folders and back up. An archive that
-    /// has nothing to enter never needs the stack of levels, so it's made here.
-    private func descend(into entered: Level, from destination: Level, of names: Names, at path: String)
-        -> Result<Void, ArchiveError>
-    {
+    /// rest of the destination, as the walk goes down into folders and back up, and fails with
+    /// `failure`, if it's given one, or the first of its own. An archive that has nothing to
+    /// enter never needs the stack of levels, so it's made here.
+    private func descend(
+        into entered: Level, from destination: Level, of names: Names, at path: String, failing failure: ArchiveError?
+    ) -> Result<Void, ArchiveError> {
         // The folders the walk is in, from the destination, never closed, to the one it's in.
         // Those from `firstOpen` on are open. Each is changed where it is.
         var levels: [Level] = []
@@ -251,20 +269,24 @@ private struct Walk {
         levels.append(destination)
         levels.append(entered)
         var firstOpen = 1
+        var failure = failure
+        if failure == nil, let unquarantined = entered.unquarantined {
+            failure = unquarantined.error(at: Self.path(path, levels))
+        }
 
         while true {
             guard let (name, item, listed) = levels[levels.count - 1].cursor.advance() else {
                 // Everything in the folder is finished: back up to the folder it's in, to finish it.
                 guard levels.count > 1 else {
-                    return .success(())
+                    return failure.map { .failure($0) } ?? .success(())
                 }
                 let finished = levels.removeLast()
                 let up = levels.count - 1
                 if levels[up].descriptor < 0 {
                     switch Self.reopen(levels[up].identity, from: finished.descriptor) {
                         case .success(let descriptor): levels[up].descriptor = descriptor
-                        case .failure(let failure):
-                            let error = failure.error(at: Self.path(path, levels))
+                        case .failure(let moved):
+                            let error = failure ?? moved.error(at: Self.path(path, levels))
                             levels.append(finished)
                             return Self.unwind(error, &levels)
                     }
@@ -274,27 +296,37 @@ private struct Walk {
                 let ended = Self.end(
                     finished.name, mode: finished.mode, current: finished.current, entry: finished.entry,
                     in: levels[up].descriptor)
-                if case .failure(let failure) = ended {
-                    return Self.unwind(failure.error(at: Self.path(path, levels, finished.name)), &levels)
+                if case .failure(let failed) = ended, failure == nil {
+                    failure = failed.error(at: Self.path(path, levels, finished.name))
                 }
                 continue
             }
 
+            var unquarantined: Failure?
             switch start(consume name, item, of: names, listed: listed, in: levels[levels.count - 1].descriptor) {
                 case .finished:
                     break
                 case .entered(let entered):
+                    unquarantined = entered.unquarantined
                     levels.append(entered)
                     // Over the limit: the shallowest open is closed.
                     if levels.count - firstOpen > Finish.openFolders {
-                        if case .failure(let failure) = Self.closeForNow(&levels[firstOpen]) {
-                            let error = failure.error(at: Self.path(path, levels[...firstOpen]))
+                        if case .failure(let closing) = Self.closeForNow(&levels[firstOpen]) {
+                            let error = failure ?? closing.error(at: Self.path(path, levels[...firstOpen]))
                             return Self.unwind(error, &levels)
                         }
                         firstOpen += 1
                     }
-                case .failed(let failure, let name):
-                    return Self.unwind(failure.error(at: Self.path(path, levels, name)), &levels)
+                case .failed(let failed, let name):
+                    if failure == nil {
+                        failure = failed.error(at: Self.path(path, levels, name))
+                    }
+            }
+            // The failure is kept after the switch. Kept in it, where it may release the failure
+            // before it, it would have the level the switch entered copied into `levels`, not
+            // moved: three retains for each folder.
+            if let unquarantined, failure == nil {
+                failure = unquarantined.error(at: Self.path(path, levels))
             }
         }
     }
@@ -303,7 +335,8 @@ private struct Walk {
     private enum Started {
         /// It's finished, or it isn't there.
         case finished
-        /// A folder with items to finish, open, as the level the walk goes into.
+        /// A folder with items to finish, open, as the level the walk goes into, even if it
+        /// couldn't be quarantined.
         case entered(Level)
         /// It failed: its name is given back, for the path in the message.
         case failed(Failure, name: [CChar])
@@ -311,16 +344,15 @@ private struct Walk {
 
     /// Starts finishing the item `name`, `item` in `names`, in `folder`: gives it what its owner
     /// needs to quarantine and enter it, and the quarantine. A folder with items to finish is
-    /// returned open, as the level the walk goes into, and is finished once they are; anything
-    /// else is finished now. `listed` is what the folder's listing said of it, if it found it.
+    /// returned open, as the level the walk goes into, even when it couldn't be quarantined, so
+    /// what's in it still is, and is finished once they are; anything else is finished now.
+    /// `listed` is what the folder's listing said of it, if it found it.
     private func start(
         _ name: __owned [CChar], _ item: Names.Item, of names: Names, listed: Status?, in folder: Int32
     ) -> Started {
         onProgress()
         guard let status = listed ?? Status(of: name, in: folder) else {
-            // Not there: it failed before it was written, or what it's in isn't a folder.
-            let code = errno
-            return code == ENOENT || code == ENOTDIR ? .finished : .failed(.unwritable(errno: code), name: name)
+            return Self.unread(name, errno: errno)
         }
 
         // Only what is a folder: a later entry may have put something else in its place.
@@ -346,20 +378,20 @@ private struct Walk {
                 failure = .unwritable(errno: errno)
             } else if let quarantine, fsetxattr(opened, Quarantine.attribute, quarantine, quarantine.count, 0, 0) != 0 {
                 failure = .unquarantined(errno: errno)
-                Darwin.close(opened)
-            }
-            if let failure {
-                if current != mode {
-                    fchmodat(folder, name, mode, AT_SYMLINK_NOFOLLOW)
+                if !entering {
+                    Darwin.close(opened)
                 }
-                return .failed(failure, name: name)
+            }
+            // A folder that couldn't be quarantined is still gone into, if it opened.
+            if let failure, !entering || opened < 0 {
+                return Self.failed(name, failure, mode: mode, current: current, in: folder)
             }
             if entering {
                 let cursor = Cursor(items, in: opened)
                 return .entered(
                     Level(
                         descriptor: opened, cursor: cursor, name: consume name, mode: mode, current: current,
-                        entry: entry))
+                        entry: entry, unquarantined: failure))
             }
             Darwin.close(opened)
         }
@@ -367,6 +399,29 @@ private struct Walk {
             case .success: return .finished
             case .failure(let failure): return .failed(failure, name: name)
         }
+    }
+
+    /// What came of the item `name`, which couldn't be read, as errno, `code`, says. One that
+    /// isn't there is finished: it failed before it was written, its name is too long to be, or
+    /// what it's in isn't a folder.
+    @inline(never)
+    private static func unread(_ name: __owned [CChar], errno code: Int32) -> Started {
+        switch code {
+            case ENOENT, ENAMETOOLONG, ENOTDIR: .finished
+            default: .failed(.unwritable(errno: code), name: name)
+        }
+    }
+
+    /// Fails the item `name` in `folder` with `failure`, once it has back the mode it was found
+    /// with, if it was given another.
+    @inline(never)
+    private static func failed(
+        _ name: __owned [CChar], _ failure: Failure, mode: mode_t, current: mode_t, in folder: Int32
+    ) -> Started {
+        if current != mode {
+            fchmodat(folder, name, mode, AT_SYMLINK_NOFOLLOW)
+        }
+        return .failed(failure, name: name)
     }
 
     /// Finishes the item `name` in `folder`, once what's in it is: gives it its entry's mode, or

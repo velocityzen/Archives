@@ -369,6 +369,63 @@ struct QuarantineTests {
         }
     }
 
+    /// An entry whose name is longer than the 255 bytes a name can have fails the extraction,
+    /// and is left out of what's quarantined, as an item that isn't there is: the 16 folders
+    /// extracted before it are quarantined. Finish walks them in the order of a dictionary,
+    /// which changes in each process. When the name failed Finish, it left out the folders
+    /// after the name in that order, nearly every time some of them.
+    @Test
+    func quarantinesWhatALongNameLeaves() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("long.zip")
+        let folders = (0..<16).map { "folder\($0)" }
+        let name = String(repeating: "x", count: 256)
+        try ArchiveWriter.write(
+            folders.map { Entry(path: $0, kind: .directory) } + [Entry(path: name, kind: .file(Array("x".utf8)))],
+            format: .zip, to: archive)
+        Disk.setQuarantine(Self.value, on: archive)
+
+        let result = await TestExtractor.extract(archive, as: .zip, into: sandbox.destination)
+
+        if case .unwritable(let path, _)? = result.failure {
+            #expect(path == name)
+        } else {
+            Issue.record("Ended otherwise: \(result)")
+        }
+        for path in folders + [""] {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) == Array(Self.value.utf8), "\(path)")
+        }
+    }
+
+    /// An item Finish can't quarantine, as one its owner made immutable, fails it, but doesn't
+    /// stop it: the 16 other items are quarantined, and so is what's in that item, a folder it
+    /// can still enter. When the first failure ended Finish, it never entered the folder, and
+    /// left out the items after it in the order of a dictionary, which changes in each process.
+    @Test
+    func quarantinesPastAnItemThatFails() throws {
+        let sandbox = Sandbox()
+        let destination = sandbox.destination
+        let others = (0..<16).map { "other\($0)" }
+        for name in others + ["locked"] {
+            try FileManager.default.createDirectory(
+                at: destination.appendingPathComponent(name), withIntermediateDirectories: false)
+        }
+        let locked = destination.appendingPathComponent("locked")
+        FileManager.default.createFile(atPath: locked.appendingPathComponent("inside").path, contents: nil)
+        try #require(chflags(locked.path, UInt32(UF_IMMUTABLE)) == 0)
+        defer { chflags(locked.path, 0) }
+
+        let result = Finish.apply(
+            quarantine: Array(Self.value.utf8), folders: [:], to: Set(others + ["locked", "locked/inside"]),
+            under: destination.path)
+
+        #expect(result.failure == .unquarantined(path: locked.path, errno: EPERM))
+        for path in others + ["locked/inside", ""] {
+            #expect(Disk.quarantine(of: path, under: destination) == Array(Self.value.utf8), "\(path)")
+        }
+        #expect(Disk.quarantine(of: "locked", under: destination) == nil)
+    }
+
     /// Items their owner can't write, or a folder they can't enter, are quarantined too, and
     /// keep their modes.
     @Test

@@ -1000,6 +1000,27 @@ struct ProcessTests {
         }
     }
 
+    /// A helper gone wrong that tells paths out of the destination gets nothing outside it
+    /// quarantined once it ends, and the app isn't told of them: only of what's under it.
+    @Test
+    func quarantinesNothingOutsideWhatAnEndedHelperTold() async throws {
+        let sandbox = Sandbox()
+        let run = try ScriptedExtraction(of: try archive(in: sandbox, quarantined: true), in: sandbox)
+        var told = run.told.makeAsyncIterator()
+        try FileManager.default.createDirectory(
+            at: sandbox.destination.appendingPathComponent("a"), withIntermediateDirectories: false)
+        for path in ["..", "a/../..", "/a", "a/", "./a", "a"] {
+            try run.say(.entry(path))
+        }
+        #expect(await told.next() == .entry("a"))
+        try run.end()
+        _ = await run.ended
+
+        #expect(Disk.quarantine(sandbox.destination.deletingLastPathComponent()) == nil)
+        #expect(Disk.quarantine(of: "a", under: sandbox.destination) != nil)
+        #expect(Disk.quarantine(sandbox.destination) != nil)
+    }
+
     /// A helper that says it's alive is waited for however long it takes, as the time it may be
     /// silent is counted from what it last said: here five times that time, as it says it's
     /// alive each time just before it would have stalled.

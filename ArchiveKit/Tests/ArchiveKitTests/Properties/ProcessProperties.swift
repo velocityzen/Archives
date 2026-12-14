@@ -399,11 +399,17 @@ struct EndedHelperProperties {
             for path in paths {
                 try run.say(.entry(path))
             }
-            // The helper has opened the FIFO once the app has heard it: closed before, the
-            // FIFO would leave cat waiting for a writer.
-            for _ in paths {
-                _ = await told.next()
+            // Then a message the app always hears: once it has, it has read the paths, and the
+            // helper has opened the FIFO. Closed before, the FIFO would leave cat waiting for a
+            // writer.
+            try run.say(.alive(read: 0))
+            var heard: [String] = []
+            while let message = await told.next(), message != .progress(0) {
+                if case .entry(let path) = message {
+                    heard.append(path)
+                }
             }
+            #expect(heard == paths.filter(MutationProperties.staysUnder))
             // What it told of under the destination, made as libarchive would have made it: each
             // path that stays under it, with the folders it's in. One that can't be made, as
             // where a file is in the way of a folder, isn't.

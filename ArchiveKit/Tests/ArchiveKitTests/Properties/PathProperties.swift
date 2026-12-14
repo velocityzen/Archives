@@ -104,6 +104,27 @@ struct EntryPathProperties {
             #expect(relative == EntryPath.relative(string))
         }
     }
+
+    /// A component of a path: empty, dots, names that begin or end with a dot, or any bytes a
+    /// path can hold.
+    static let component: Gen<String> = .oneOf(
+        .element(of: ["", ".", "..", "...", ".a", "a.", "a", "é"]),
+        Gen.array(of: pathByte, count: 0...6).map { String(decoding: $0, as: UTF8.self) }
+    )
+
+    /// A path is one EntryPath makes, as isRelative tells without making a string, exactly when
+    /// EntryPath leaves it as it is.
+    @Test
+    func tellsAPathEntryPathLeavesAsItIs() throws {
+        try property { tc in
+            let components = try #draw(.array(of: Self.component, count: 0...5), from: tc)
+            let path = components.joined(separator: "/")
+
+            let leaves = EntryPath.relative(path) == .success(path)
+            try tc.event(leaves ? "left as it is" : "changed or refused")
+            #expect(EntryPath.isRelative(path) == leaves)
+        }
+    }
 }
 
 @Suite(.hegel)

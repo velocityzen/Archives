@@ -304,7 +304,8 @@ public enum ExtractionProcess {
     /// finished and doesn't end is ended the same way, and the extraction is what it said, or
     /// cancelled. An extraction that's ended keeps what it wrote, and when `source` is
     /// quarantined, what it was told of gets the quarantine, but folders don't get their entries'
-    /// modes and times.
+    /// modes and times. Only a path EntryPath makes is told and quarantined: a helper gone wrong
+    /// can tell any, such as "..", which would name a folder outside the destination.
     public static func extract(
         _ source: URL,
         as format: ArchiveFormat,
@@ -431,6 +432,12 @@ public enum ExtractionProcess {
                         reader.read(buffer[..<count]) { message in
                             switch message {
                                 case .entry(let path):
+                                    // Only a helper gone wrong tells a path EntryPath doesn't
+                                    // make, such as "..": Finish would quarantine what it names
+                                    // outside the destination. It's left out.
+                                    guard EntryPath.isRelative(path) else {
+                                        break
+                                    }
                                     entries.insert(path)
                                     onEntry(path)
                                 case .alive(let read?):

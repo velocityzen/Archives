@@ -56,6 +56,28 @@ public enum EntryPath {
             })
     }
 
+    /// Whether `path` is one ``relative(_:)-swift.type.method`` makes: not empty, not absolute,
+    /// with no empty component, `.` or `..` in it, split at each `/` byte. Read byte by byte,
+    /// without making a string.
+    static func isRelative(_ path: String) -> Bool {
+        // The component read so far: how long it is, and whether it's only dots.
+        var length = 0
+        var dots = true
+        for byte in path.utf8 {
+            if byte == slash {
+                guard length > 0, !dots || length > 2 else {
+                    return false
+                }
+                length = 0
+                dots = true
+            } else {
+                length += 1
+                dots = dots && byte == dot
+            }
+        }
+        return length > 0 && (!dots || length > 2)
+    }
+
     private static let slash = UInt8(ascii: "/")
     private static let dot = UInt8(ascii: ".")
 

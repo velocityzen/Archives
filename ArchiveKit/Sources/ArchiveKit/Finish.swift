@@ -7,19 +7,23 @@ import Darwin
 /// folder whose path is longer than PATH_MAX can't be opened, and keeps the time it was made at.
 /// And a folder that was made for an entry inside it before its own entry came gets its times
 /// when that entry comes, which the next entry written inside it changes. So libarchive is
-/// given a folder entry without its times, see ``Folder/take(from:)``, and Finish sets them, in
-/// the one call setattrlistat makes.
+/// given a folder entry without its times, see ``Folder/take(from:order:)``, and Finish sets
+/// them, in the one call setattrlistat makes.
 struct Folder: Sendable {
+    /// The entry's place among the archive's entries: of entries that name one folder, spelled
+    /// several ways, the last one's mode and times are the folder's.
+    let order: Int
     let mode: mode_t
     let created: timespec?
     let modified: timespec?
     let accessed: timespec?
 
     /// The folder `entry` is, or `nil` when it isn't one.
-    init?(_ entry: OpaquePointer) {
+    init?(_ entry: OpaquePointer, order: Int) {
         guard archive_entry_filetype(entry) == mode_t(S_IFDIR) else {
             return nil
         }
+        self.order = order
         mode = archive_entry_perm(entry)
         created =
             archive_entry_birthtime_is_set(entry) != 0
@@ -37,8 +41,8 @@ struct Folder: Sendable {
 
     /// The folder `entry` is, with its times taken out of it, so libarchive doesn't set them
     /// too; `nil`, and `entry` as it was, when it isn't a folder.
-    static func take(from entry: OpaquePointer) -> Folder? {
-        guard let folder = Folder(entry) else {
+    static func take(from entry: OpaquePointer, order: Int) -> Folder? {
+        guard let folder = Folder(entry, order: order) else {
             return nil
         }
         archive_entry_unset_birthtime(entry)
@@ -83,8 +87,12 @@ struct Folder: Sendable {
 ///
 /// Each item is reached from the destination one name at a time with openat, so a path longer
 /// than PATH_MAX is reached too, and nothing is reached through a symlink: a symlink is
-/// quarantined itself. A folder's items are read with getattrlistbulk, many a call, and a name
-/// it doesn't list as it was given with fstatat. A folder is finished after everything in it.
+/// quarantined itself. A folder's items are read with getattrlistbulk, many a call. When it
+/// doesn't list each name as it was given, each is read with fstatat: on a file system that
+/// ignores case or normalization, several spellings can name one item. Folders named so, by
+/// their device and inode, are made one, with the names in each and the last of their entries,
+/// see ``Names/merge(_:into:)``. So each folder is finished once, after everything in it, and
+/// gets its last entry's mode and times.
 /// An item that isn't there, having failed before it was written, is left out, as is one whose
 /// name is too long to be there.
 ///
@@ -122,7 +130,7 @@ enum Finish {
         under root: String,
         onProgress: @escaping () -> Void = {}
     ) -> Result<Void, ArchiveError> {
-        let names =
+        var names =
             quarantine == nil
             ? Names([], folders: folders, onProgress: onProgress)
             : Names(extracted, inside: quarantinedFiles, folders: folders, onProgress: onProgress)
@@ -141,7 +149,7 @@ enum Finish {
             failure = .unquarantined(path: root, errno: errno)
         }
         return Walk(quarantine: quarantine, onProgress: onProgress)
-            .finish(names, in: folder, at: root, failing: failure)
+            .finish(&names, in: folder, at: root, failing: failure)
     }
 }
 
@@ -165,12 +173,13 @@ private struct Walk {
     let quarantine: [UInt8]?
     let onProgress: () -> Void
 
-    /// Where the walk is among a folder's items, with what the folder's listing said of each.
+    /// Where the walk is among a folder's items, with what was read of each.
     private struct Cursor {
         let items: [[CChar]: Names.Item]
         var next: Dictionary<[CChar], Names.Item>.Index
-        /// What the listing said of each item, in the order they're walked in, if it was listed:
-        /// a dictionary not changed lists its keys in the order it's walked in.
+        /// What was read of each item, by the folder's listing or with fstatat, in the order
+        /// they're walked in, if it was read: a dictionary not changed lists its keys in the
+        /// order it's walked in.
         let listed: [Status?]?
         var listedIndex = 0
 
@@ -182,8 +191,14 @@ private struct Walk {
             listed = Listing.statuses(of: items.keys, in: folder)
         }
 
-        /// The next item to finish, with what the listing said of it, or `nil` once there's
-        /// none.
+        /// At the start of `items`, with what was read of each, in the order they're walked in.
+        init(_ items: [[CChar]: Names.Item], listed: [Status?]?) {
+            self.items = items
+            next = items.startIndex
+            self.listed = listed
+        }
+
+        /// The next item to finish, with what was read of it, or `nil` once there's none.
         mutating func advance() -> (name: [CChar], item: Names.Item, listed: Status?)? {
             guard next != items.endIndex else {
                 return nil
@@ -231,20 +246,26 @@ private struct Walk {
 
     /// Finishes what `names` holds under the destination, open as `root`, whose path is `path`,
     /// for messages, and fails with `failure`, if it's given one, or the first of its own.
-    func finish(_ names: Names, in root: Int32, at path: String, failing failure: ArchiveError?)
+    func finish(_ names: inout Names, in root: Int32, at path: String, failing failure: ArchiveError?)
         -> Result<Void, ArchiveError>
     {
         var failure = failure
-        var destination = Cursor(names.destination, in: root)
+        // Listed before the cursor is made: changed once it's made, it's copied, not moved,
+        // into the level of the first folder the walk enters.
+        let statuses = Listing.statuses(of: names.destination.keys, in: root)
+        var destination =
+            statuses == nil && names.destination.count > 1
+            ? Self.unaliased(names.destination, in: root, names: &names)
+            : Cursor(names.destination, listed: statuses)
         while let (name, item, listed) = destination.advance() {
             // The name is moved into the level of a folder the walk enters, or given back.
-            switch start(consume name, item, of: names, listed: listed, in: root) {
+            switch start(consume name, item, of: &names, listed: listed, in: root) {
                 case .finished:
                     continue
                 case .entered(let entered):
                     let destination = Level(
                         descriptor: root, cursor: destination, name: [], mode: 0, current: 0, entry: nil)
-                    return descend(into: entered, from: destination, of: names, at: path, failing: failure)
+                    return descend(into: entered, from: destination, of: &names, at: path, failing: failure)
                 case .failed(let failed, let name):
                     if failure == nil {
                         failure = failed.error(at: Self.path(path, EmptyCollection(), name))
@@ -259,7 +280,8 @@ private struct Walk {
     /// `failure`, if it's given one, or the first of its own. An archive that has nothing to
     /// enter never needs the stack of levels, so it's made here.
     private func descend(
-        into entered: Level, from destination: Level, of names: Names, at path: String, failing failure: ArchiveError?
+        into entered: Level, from destination: Level, of names: inout Names, at path: String,
+        failing failure: ArchiveError?
     ) -> Result<Void, ArchiveError> {
         // The folders the walk is in, from the destination, never closed, to the one it's in.
         // Those from `firstOpen` on are open. Each is changed where it is.
@@ -303,7 +325,7 @@ private struct Walk {
             }
 
             var unquarantined: Failure?
-            switch start(consume name, item, of: names, listed: listed, in: levels[levels.count - 1].descriptor) {
+            switch start(consume name, item, of: &names, listed: listed, in: levels[levels.count - 1].descriptor) {
                 case .finished:
                     break
                 case .entered(let entered):
@@ -346,9 +368,9 @@ private struct Walk {
     /// needs to quarantine and enter it, and the quarantine. A folder with items to finish is
     /// returned open, as the level the walk goes into, even when it couldn't be quarantined, so
     /// what's in it still is, and is finished once they are; anything else is finished now.
-    /// `listed` is what the folder's listing said of it, if it found it.
+    /// `listed` is what was read of it with the rest of the folder, if it was.
     private func start(
-        _ name: __owned [CChar], _ item: Names.Item, of names: Names, listed: Status?, in folder: Int32
+        _ name: __owned [CChar], _ item: Names.Item, of names: inout Names, listed: Status?, in folder: Int32
     ) -> Started {
         onProgress()
         guard let status = listed ?? Status(of: name, in: folder) else {
@@ -387,7 +409,10 @@ private struct Walk {
                 return Self.failed(name, failure, mode: mode, current: current, in: folder)
             }
             if entering {
-                let cursor = Cursor(items, in: opened)
+                var cursor = Cursor(items, in: opened)
+                if cursor.listed == nil, cursor.items.count > 1 {
+                    cursor = Self.unaliased(cursor.items, in: opened, names: &names)
+                }
                 return .entered(
                     Level(
                         descriptor: opened, cursor: cursor, name: consume name, mode: mode, current: current,
@@ -399,6 +424,64 @@ private struct Walk {
             case .success: return .finished
             case .failure(let failure): return .failed(failure, name: name)
         }
+    }
+
+    /// A cursor at the start of `items`, in `folder`, whose listing didn't hold each of them
+    /// byte for byte. Each is read with fstatat, and the names of one folder are made one: on a
+    /// file system that ignores case or normalization, several spellings can name it. Folders
+    /// with one device and inode are merged, see ``Names/merge(_:into:)``, under the name first
+    /// by bytes, and then each name is read again as the walk gets to it. Without such names,
+    /// the cursor keeps what was read of each.
+    @inline(never)
+    private static func unaliased(_ items: [[CChar]: Names.Item], in folder: Int32, names: inout Names) -> Cursor {
+        let keys = Array(items.keys)
+        var statuses: [Status?] = []
+        statuses.reserveCapacity(keys.count)
+        // The folders among them, by device and inode, then name.
+        var folders: [(device: dev_t, inode: ino_t, index: Int)] = []
+        for (index, key) in keys.enumerated() {
+            var status = stat()
+            guard fstatat(folder, key, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+                statuses.append(nil)
+                continue
+            }
+            let isFolder = status.st_mode & S_IFMT == S_IFDIR
+            statuses.append(Status(isFolder: isFolder, mode: status.st_mode & 0o7777))
+            if isFolder {
+                folders.append((status.st_dev, status.st_ino, index))
+            }
+        }
+        folders.sort { first, second in
+            guard first.device == second.device, first.inode == second.inode else {
+                return (first.device, first.inode) < (second.device, second.inode)
+            }
+            return keys[first.index].lexicographicallyPrecedes(keys[second.index])
+        }
+
+        var merging = items
+        var merged = false
+        var first = 0
+        while first < folders.count {
+            var end = first + 1
+            while end < folders.count, folders[end].device == folders[first].device,
+                folders[end].inode == folders[first].inode
+            {
+                end += 1
+            }
+            if end - first > 1, let kept = merging[keys[folders[first].index]] {
+                var item = kept
+                for other in folders[(first + 1)..<end] {
+                    if let spelled = merging.removeValue(forKey: keys[other.index]) {
+                        item = names.merge(spelled, into: item)
+                    }
+                }
+                merging[keys[folders[first].index]] = item
+                merged = true
+            }
+            first = end
+        }
+        // Merged, the dictionary walks its names in another order than they were read in.
+        return merged ? Cursor(merging, listed: nil) : Cursor(items, listed: statuses)
     }
 
     /// What came of the item `name`, which couldn't be read, as errno, `code`, says. One that
@@ -533,10 +616,11 @@ private enum Listing {
     /// than was extracted into it costs no more than reading each name.
     static let slack = 512
 
-    /// The status of each of `names` in `folder`, as its listing gives it: `nil` for a name the
-    /// listing doesn't hold byte for byte, which may still be there, named another way on a
-    /// file system that ignores case or normalization; and `nil` for all of them when there
-    /// are too few to be worth a listing, or it fails.
+    /// The status of each of `names` in `folder`, as its listing gives it, or `nil` when there
+    /// are too few to be worth a listing, it fails, or it doesn't hold each name byte for byte.
+    /// A name it doesn't hold may still be there, as another name's item, named another way on
+    /// a file system that ignores case or normalization: finishing one changes the other, and
+    /// a status listed before that is stale.
     static func statuses(of keys: Dictionary<[CChar], Names.Item>.Keys, in folder: Int32) -> [Status?]? {
         guard keys.count > 1 else {
             return nil
@@ -575,7 +659,7 @@ private enum Listing {
                     }
                 }
             }
-            return statuses
+            return found == names.count ? statuses : nil
         }
     }
 
@@ -754,6 +838,42 @@ private struct Names {
             }
             node = item.node
         }
+    }
+
+    /// `other` merged into `item`, names of one folder, spelled two ways that the file system
+    /// takes as one: the later of their entries, see ``Folder/order``, and the names in each.
+    /// A name in both is merged the same way, in a loop, however deep they go, and what was
+    /// `other`'s is left empty.
+    mutating func merge(_ other: Item, into item: Item) -> Item {
+        let merged = Item(folder: Self.later(item.folder, other.folder), node: item.node >= 0 ? item.node : other.node)
+        guard item.node >= 0, other.node >= 0 else {
+            return merged
+        }
+        // Nodes whose names move into another's.
+        var moving = [(into: item.node, from: other.node)]
+        while let (into, from) = moving.popLast() {
+            for (name, theirs) in nodes[from] {
+                guard let ours = nodes[into][name] else {
+                    nodes[into][name] = theirs
+                    continue
+                }
+                if ours.node >= 0, theirs.node >= 0 {
+                    moving.append((ours.node, theirs.node))
+                }
+                nodes[into][name] = Item(
+                    folder: Self.later(ours.folder, theirs.folder), node: ours.node >= 0 ? ours.node : theirs.node)
+            }
+            nodes[from] = [:]
+        }
+        return merged
+    }
+
+    /// The later of two entries of a folder, by their place in the archive.
+    private static func later(_ first: Folder?, _ second: Folder?) -> Folder? {
+        guard let first, let second else {
+            return first ?? second
+        }
+        return second.order > first.order ? second : first
     }
 
     /// The index of the first byte of `path` from `index` on that isn't "/", or its end.

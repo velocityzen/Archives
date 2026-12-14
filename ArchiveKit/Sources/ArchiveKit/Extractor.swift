@@ -202,7 +202,8 @@ struct Extraction {
             // Whether a block of an entry's data has been read: see progress(_:hasData:).
             var hasData = false
 
-            func extract(_ entry: OpaquePointer) -> Result<Void, ArchiveError> {
+            // `order` is the entry's place among the archive's entries.
+            func extract(_ entry: OpaquePointer, order: Int) -> Result<Void, ArchiveError> {
                 guard archive_entry_is_encrypted(entry) == 0 else {
                     return .failure(.encrypted)
                 }
@@ -217,7 +218,7 @@ struct Extraction {
                         // or sticky bits, and with the umask applied.
                         archive_entry_set_perm(entry, archive_entry_perm(entry) & 0o777 & ~umask)
                         extracted.insert(relative)
-                        folders[relative] = Folder.take(from: entry)
+                        folders[relative] = Folder.take(from: entry, order: order)
                         onEntry(relative)
                         if let target = placed.hardlink {
                             let linking = hardlinks ?? Hardlink(root: root, umask: umask)
@@ -254,7 +255,7 @@ struct Extraction {
                     return .failure(LibArchive.readFailure(reader))
                 }
                 entries += 1
-                if case .failure(let failure) = extract(entry) {
+                if case .failure(let failure) = extract(entry, order: entries) {
                     return .failure(failure)
                 }
             }
@@ -267,7 +268,7 @@ struct Extraction {
                 }
                 defer { archive_entry_free(empty) }
                 archive_entry_set_size(empty, 0)
-                if case .failure(let failure) = extract(empty) {
+                if case .failure(let failure) = extract(empty, order: 1) {
                     return .failure(failure)
                 }
             }

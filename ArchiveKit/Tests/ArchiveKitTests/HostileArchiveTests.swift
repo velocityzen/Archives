@@ -142,6 +142,56 @@ struct ModeTests {
         #expect(Disk.mode(of: "private", under: sandbox.destination) == 0o700 & ~Disk.umask())
     }
 
+    /// A folder named by entries spelled several ways, which a Mac's file system takes as one
+    /// name, gets its last entry's mode, as a folder named one way does. Its name on disk is
+    /// "Docs", made for the file in it, and no entry spells it that way. Finish gave the folder
+    /// each entry's mode in the order of a dictionary, which changes in each process, so it
+    /// ended with the last entry's mode only once in 8 times or so.
+    @Test
+    func keepsTheLastModeOfAFolderSpelledSeveralWays() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("spelled.zip")
+        let spellings = ["docs", "DOCS", "dOcs", "doCs", "docS", "DOcs", "dOCs", "DoCS"]
+        try ArchiveWriter.write(
+            [Entry(path: "Docs/f", kind: .file(Array("f".utf8)))]
+                + spellings.enumerated().map { place, spelling in
+                    Entry(path: spelling, kind: .directory, permissions: place == spellings.count - 1 ? 0o700 : 0o555)
+                },
+            format: .zip, to: archive)
+
+        try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
+
+        #expect(Disk.mode(of: "Docs", under: sandbox.destination) == 0o700 & ~Disk.umask())
+    }
+
+    /// A folder named by entries spelled several ways, under a folder named so too, gets its
+    /// last entry's mode as well, and holds what each spelling holds. Finish ordered no more
+    /// than the spellings in one folder: the folder got the mode of the spelling of its parent
+    /// that it finished last, in the order of a dictionary, so the last entry's only once in 8
+    /// times or so.
+    @Test
+    func keepsTheLastModeOfAFolderSpelledSeveralWaysInOneSpelledSoToo() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("nested.zip")
+        let parents = ["Top", "top", "TOP", "tOp", "toP", "TOp", "tOP", "ToP"]
+        let folders = ["docs", "Docs", "DOCS", "dOcs", "doCs", "docS", "DOcs", "dOCs"]
+        try ArchiveWriter.write(
+            zip(parents, folders).enumerated().flatMap { place, spelling in
+                let folder = spelling.0 + "/" + spelling.1
+                return [
+                    Entry(path: folder, kind: .directory, permissions: place == parents.count - 1 ? 0o700 : 0o555),
+                    Entry(path: folder + "/f\(place)", kind: .file(Array("f".utf8))),
+                ]
+            },
+            format: .zip, to: archive)
+
+        try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
+
+        #expect(Disk.mode(of: "Top/docs", under: sandbox.destination) == 0o700 & ~Disk.umask())
+        let files = parents.indices.map { "Top/docs/f\($0)" }
+        #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["Top", "Top/docs"] + files)
+    }
+
     /// A folder keeps its entry's times and mode when more is written in it after its entry.
     @Test
     func keepsAFolderTimeWhenMoreIsWrittenInIt() async throws {
@@ -424,6 +474,57 @@ struct QuarantineTests {
             #expect(Disk.quarantine(of: path, under: destination) == Array(Self.value.utf8), "\(path)")
         }
         #expect(Disk.quarantine(of: "locked", under: destination) == nil)
+    }
+
+    /// A folder named by entries spelled several ways, which a Mac's file system takes as one
+    /// name, is quarantined, as a folder named one way is. Its first entry, "Docs", made it,
+    /// and each other gives it a mode its owner can't write. Finish read the status of "Docs"
+    /// before it finished any spelling: when it finished another first, the status still said
+    /// the folder could be written, so it gave the folder no write for the quarantine, and the
+    /// extraction failed, nearly every time.
+    @Test
+    func quarantinesAFolderSpelledSeveralWays() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("spelled.zip")
+        let spellings = ["docs", "DOCS", "dOcs", "doCs", "docS", "DOcs", "dOCs"]
+        try ArchiveWriter.write(
+            [Entry(path: "Docs", kind: .directory, permissions: 0o755)]
+                + spellings.map { Entry(path: $0, kind: .directory, permissions: 0o555) },
+            format: .zip, to: archive)
+        Disk.setQuarantine(Self.value, on: archive)
+
+        try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
+
+        #expect(Disk.mode(of: "Docs", under: sandbox.destination) == 0o555 & ~Disk.umask())
+        Disk.makeWritable(sandbox.destination)
+        for path in ["Docs", ""] {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) == Array(Self.value.utf8), "\(path)")
+        }
+    }
+
+    /// What's in a folder spelled several ways is quarantined, whichever spelling it's under.
+    /// Finish makes the spellings of a folder one, and a name under several of them one too,
+    /// in turn: here "inner" is under "Docs" and under "docs", with "x" in it under "Docs" and
+    /// "sub" under "docs". Kept under one spelling, "inner" would leave the other folder in it
+    /// without the quarantine.
+    @Test
+    func quarantinesWhatIsUnderEachSpellingOfAFolder() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("spelled.zip")
+        try ArchiveWriter.write(
+            [
+                Entry(path: "Docs/inner/x/f", kind: .file(Array("f".utf8))),
+                Entry(path: "docs/inner/sub/g", kind: .file(Array("g".utf8))),
+            ],
+            format: .zip, to: archive)
+        Disk.setQuarantine(Self.value, on: archive)
+
+        try await TestExtractor.extract(archive, as: .zip, into: sandbox.destination).get()
+
+        let paths = ["", "Docs", "Docs/inner", "Docs/inner/x", "Docs/inner/x/f", "Docs/inner/sub", "Docs/inner/sub/g"]
+        for path in paths {
+            #expect(Disk.quarantine(of: path, under: sandbox.destination) == Array(Self.value.utf8), "\(path)")
+        }
     }
 
     /// Items their owner can't write, or a folder they can't enter, are quarantined too, and

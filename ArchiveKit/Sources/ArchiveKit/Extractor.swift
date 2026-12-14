@@ -477,7 +477,7 @@ struct Extraction {
         guard finished >= ARCHIVE_WARN else {
             return .failure(LibArchive.writeFailure(writer, path: path))
         }
-        if let gzip, case .failure(let failure) = gzip.check(source) {
+        if let gzip, case .failure(let failure) = gzip.check(source, read: archive_filter_bytes(reader, -1)) {
             return .failure(failure)
         }
         return .success(quarantining && finished == ARCHIVE_OK)

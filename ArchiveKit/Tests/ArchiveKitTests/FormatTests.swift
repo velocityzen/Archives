@@ -165,6 +165,25 @@ struct FormatTests {
         #expect(message.contains("CRC"), "\(message)")
     }
 
+    /// A .gz followed by 8 bytes that would be a trailer for its data, with another CRC, isn't
+    /// checked against them: they come after its trailer, which libarchive read, and nothing
+    /// after a trailer is checked. Here an empty .gz, then a CRC of 1 and a length of 0.
+    @Test
+    func leavesATrailerAfterItsTrailerUnchecked() async throws {
+        let sandbox = Sandbox()
+        let archive = sandbox.file("empty.gz")
+        var bytes = Gzip.stored([]).bytes
+        bytes += [1, 0, 0, 0, 0, 0, 0, 0]
+        try Data(bytes).write(to: archive)
+
+        let result = await TestExtractor.extract(archive, as: .gzip, into: sandbox.destination)
+
+        #expect(result.failure == nil)
+        #expect(
+            Disk.items(under: sandbox.destination)
+                == [Item(path: "empty", kind: .file(contents: [], executable: false))])
+    }
+
     /// A .gz of several members, as cat joins them, extracts whole: the CRC at its end is its
     /// last member's, which the data of all of them doesn't match.
     @Test

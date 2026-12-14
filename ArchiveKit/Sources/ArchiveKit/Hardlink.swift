@@ -16,7 +16,9 @@ import Darwin
 ///
 /// One makes every link of an extraction. The destination is opened at the first and kept
 /// for the rest, as no entry replaces it; each link's folders are opened again, as an entry
-/// written since may have.
+/// written since may have. Each folder is opened with O_SEARCH, to enter, not to read, as
+/// tar needs no more to link in it: a folder its owner can write and enter but not read
+/// takes a link.
 final class Hardlink {
     /// The destination's real path.
     let root: String
@@ -41,7 +43,7 @@ final class Hardlink {
     /// opened to write, when `opening` and it's a file.
     func make(_ path: String, to target: String, opening: Bool) -> Result<Int32?, ArchiveError> {
         if destination < 0 {
-            destination = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            destination = open(root, O_SEARCH | O_CLOEXEC)
             guard destination >= 0 else {
                 return .failure(.unwritable(path: path, errno: errno))
             }
@@ -122,7 +124,7 @@ final class Hardlink {
         var folder = destination
         var opened = false
         for name in names {
-            var next = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            var next = openat(folder, name, O_SEARCH | O_NOFOLLOW | O_CLOEXEC)
             var failure: ArchiveError?
             if next < 0 {
                 let code = errno
@@ -171,7 +173,7 @@ final class Hardlink {
         guard mkdirat(folder, name, 0o777 & ~umask) == 0 || errno == EEXIST else {
             return .failure(.unwritable(path: path, errno: errno))
         }
-        let made = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let made = openat(folder, name, O_SEARCH | O_NOFOLLOW | O_CLOEXEC)
         guard made >= 0 else {
             return .failure(.unwritable(path: path, errno: errno))
         }

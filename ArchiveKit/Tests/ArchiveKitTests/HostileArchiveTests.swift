@@ -809,6 +809,30 @@ struct HardlinkTests {
         #expect(Disk.items(under: sandbox.destination).contains { $0.path == "b/x" })
     }
 
+    /// A hard link in a folder already there, which its owner can write and enter but not read,
+    /// is made, as tar makes it, and the folder keeps its mode. One its owner can't enter fails.
+    @Test(arguments: [(0o300 as mode_t, true), (0o600, false)])
+    func linksInAFolderItCanEnter(_ mode: mode_t, _ links: Bool) async throws {
+        let sandbox = Sandbox()
+        let shared = sandbox.destination.appendingPathComponent("shared")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: false)
+        try #require(chmod(shared.path, mode) == 0)
+        defer { chmod(shared.path, 0o700) }
+
+        let result = try await extract(
+            [
+                Entry(path: "shared/a", kind: .file(Array("a".utf8))),
+                Entry(path: "shared/0", kind: .hardlink("shared/a")),
+            ], in: sandbox)
+
+        #expect(result.isSuccess == links, "\(result)")
+        #expect(Disk.mode(of: "shared", under: sandbox.destination) == Int(mode))
+        if links {
+            chmod(shared.path, 0o700)
+            expectLinked("shared/0", "shared/a", under: sandbox)
+        }
+    }
+
     /// A hard link to itself leaves the file as it is: replacing it would remove it.
     @Test
     func leavesALinkToItself() async throws {

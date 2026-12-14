@@ -926,6 +926,33 @@ struct ProcessTests {
         #expect(await run.ended.failure == .cancelled)
     }
 
+    /// A helper that closes its output and goes on running is ended once the extraction is
+    /// cancelled, within half a second, as any helper is: the app doesn't wait for it to end
+    /// by itself. Past the time limit, the test ends the helper, as the app didn't.
+    @Test
+    func endsAHelperThatClosesItsOutput() async throws {
+        let sandbox = Sandbox()
+        let pid = sandbox.file("pid")
+        let helper = try helper("echo $$ > '\(pid.path)'\nexec 1>&-\nexec /bin/sleep 600", in: sandbox)
+        let archive = try archive(in: sandbox)
+        let destination = sandbox.destination
+        let extraction = Task {
+            await ExtractionProcess.extract(archive, as: .zip, into: destination, helper: helper)
+        }
+        extraction.cancel()
+
+        let result = await withTaskCancellationHandler {
+            await extraction.value
+        } onCancel: {
+            let text = (try? String(contentsOf: pid, encoding: .utf8)) ?? ""
+            if let process = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                kill(process, SIGKILL)
+            }
+        }
+
+        #expect(result.failure == .cancelled)
+    }
+
     /// A helper that says nothing for the 30 seconds it may be silent, by the clock, is ended,
     /// stalled, and what it said it wrote and the destination get the archive's quarantine,
     /// which it didn't give them.

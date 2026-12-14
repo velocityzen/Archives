@@ -178,3 +178,41 @@ enum ArchiveWriter {
         return FileManager.default.contents(atPath: url.path).map(Array.init) ?? []
     }
 }
+
+/// An entry as libarchive reads it back from an archive a test wrote.
+struct ReadEntry: Sendable {
+    let path: String
+    let isFolder: Bool
+    let mode: Int
+    /// Its modification time, or `nil` when the archive holds none.
+    let modified: Int?
+}
+
+extension ArchiveWriter {
+    /// The entries of `archive`, as libarchive reads them, in the order it reads them, which
+    /// isn't always the order they were written in. Its 7-Zip writer keeps one entry of each
+    /// name, and puts them in an order of its own: written "Docs" 755, then "docs" 700, it
+    /// reads back "docs" 700, then "Docs" 755.
+    static func entries(of archive: URL) -> [ReadEntry] {
+        guard let reader = archive_read_new() else {
+            return []
+        }
+        defer { archive_read_free(reader) }
+        archive_read_support_format_all(reader)
+        archive_read_support_filter_all(reader)
+        guard archive_read_open_filename(reader, archive.path, 10_240) == ARCHIVE_OK else {
+            return []
+        }
+        var entries: [ReadEntry] = []
+        var entry: OpaquePointer?
+        while archive_read_next_header(reader, &entry) == ARCHIVE_OK, let entry {
+            let path = String(cString: archive_entry_pathname(entry))
+            entries.append(
+                ReadEntry(
+                    path: path.hasSuffix("/") ? String(path.dropLast()) : path,
+                    isFolder: archive_entry_filetype(entry) == mode_t(S_IFDIR), mode: Int(archive_entry_perm(entry)),
+                    modified: archive_entry_mtime_is_set(entry) != 0 ? Int(archive_entry_mtime(entry)) : nil))
+        }
+        return entries
+    }
+}

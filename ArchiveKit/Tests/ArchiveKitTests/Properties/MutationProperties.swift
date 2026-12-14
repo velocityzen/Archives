@@ -151,4 +151,89 @@ struct MutationProperties {
             }
         }
     }
+
+    /// A seed, damaged by `mutations`, written into `sandbox`, with the format it's extracted as.
+    static func archive(_ seed: Seed, _ mutations: [Mutation], in sandbox: Sandbox) throws -> (URL, ArchiveFormat) {
+        var (bytes, format) = try seed.make(in: sandbox)
+        for mutation in mutations {
+            mutation.apply(to: &bytes)
+        }
+        let archive = sandbox.file("archive.\(format.fileExtensions[0])")
+        FileManager.default.createFile(atPath: archive.path, contents: Data(bytes))
+        return (archive, format)
+    }
+
+    /// Whether `path`, split at each "/" byte, is relative and stays in the folder it's under:
+    /// not empty, not absolute, with no empty name, `.` or `..` in it.
+    static func staysUnder(_ path: String) -> Bool {
+        Array(path.utf8).split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8)
+        }
+    }
+
+    /// Each path an extraction tells is relative to the destination, as Extractor says: not
+    /// empty, not absolute, with no empty name, `.` or `..` in it. It's also one EntryPath
+    /// leaves as it is. So what the app is told of, and quarantines when a helper ends, is
+    /// under the destination.
+    @Test
+    func tellsPathsUnderTheDestination() async throws {
+        try await property { tc in
+            let seed = try #draw(Seed.any, from: tc)
+            let mutations = try #draw(.array(of: Mutation.any, count: 0...4), from: tc)
+
+            let sandbox = Sandbox()
+            let (archive, format) = try Self.archive(seed, mutations, in: sandbox)
+            let told = Told()
+
+            // Past its time limit, which fails it.
+            guard await extract(archive, as: format, into: sandbox.destination, onEntry: { told.append($0) }) != nil
+            else {
+                return
+            }
+
+            if !told.all.isEmpty { try tc.event("told of an entry") }
+            for path in told.all {
+                #expect(Self.staysUnder(path), "\(path.debugDescription)")
+                #expect(EntryPath.relative(path) == .success(path), "\(path.debugDescription)")
+            }
+        }
+    }
+
+    /// The folders `path` is in, by their paths, split at each "/" byte.
+    static func folders(of path: String) -> [String] {
+        let bytes = Array(path.utf8)
+        return bytes.indices.filter { bytes[$0] == UInt8(ascii: "/") }
+            .map { String(decoding: bytes[..<$0], as: UTF8.self) }
+    }
+
+    /// Everything an extraction writes is an entry it told of, before writing it, or a folder
+    /// one is in: the app hears of all of it, and quarantines all of it when a helper ends. An
+    /// item is matched by its identity on disk, as the file system names it, in any case.
+    @Test
+    func writesOnlyWhatItTells() async throws {
+        try await property { tc in
+            let seed = try #draw(Seed.any, from: tc)
+            let mutations = try #draw(.array(of: Mutation.any, count: 0...4), from: tc)
+
+            let sandbox = Sandbox()
+            let (archive, format) = try Self.archive(seed, mutations, in: sandbox)
+            let told = Told()
+
+            // Past its time limit, which fails it.
+            guard await extract(archive, as: format, into: sandbox.destination, onEntry: { told.append($0) }) != nil
+            else {
+                return
+            }
+
+            let destination = sandbox.destination
+            let named = Set(told.all + told.all.flatMap(Self.folders))
+            let identities = Set(named.compactMap { Disk.identity(of: $0, under: destination) })
+            let items = Disk.items(under: destination)
+            if !items.isEmpty { try tc.event("wrote something") }
+            let untold = items.map(\.path).filter { path in
+                Disk.identity(of: path, under: destination).map { !identities.contains($0) } ?? true
+            }
+            #expect(untold.sorted().isEmpty)
+        }
+    }
 }

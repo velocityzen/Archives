@@ -55,6 +55,72 @@ enum Disk {
         return items
     }
 
+    /// What the tests compare of an item besides its kind and contents: its permissions, its
+    /// link count, its modification time in whole seconds and its quarantine.
+    struct Attributes: Hashable, Sendable, CustomStringConvertible {
+        let mode: Int
+        let links: Int
+        let modified: Int
+        let quarantine: [UInt8]?
+
+        var description: String {
+            "mode \(String(mode, radix: 8)), \(links) links, @\(modified)"
+                + (quarantine.map { ", quarantine \(String(decoding: $0, as: UTF8.self))" } ?? "")
+        }
+    }
+
+    /// The attributes of every item under `root`, by its path relative to `root`, in one walk:
+    /// a folder thousands deep is read once, not once for each item in it. A symlink's are its
+    /// own. Each item has to be readable by its owner.
+    static func attributes(under root: URL) -> [String: Attributes] {
+        var attributes: [String: Attributes] = [:]
+        walk(root) { folder, name, path, status in
+            attributes[path] = Attributes(
+                mode: Int(status.st_mode & 0o7777), links: Int(status.st_nlink),
+                modified: Int(status.st_mtimespec.tv_sec), quarantine: quarantine(name, in: folder))
+            return true
+        }
+        return attributes
+    }
+
+    /// The attributes of every item under `root`, as ``attributes(under:)`` reads them, of items
+    /// their owner can't read or enter too: the walk reads each item's mode, then gives its
+    /// owner read, and a folder search, and leaves them so. Read once the test is done with the
+    /// items' modes: ``items(under:skipping:)`` reads them all after it.
+    static func attributes(openingUnder root: URL) -> [String: Attributes] {
+        var attributes: [String: Attributes] = [:]
+        var mode: mode_t = 0
+        walk(
+            root,
+            before: { folder, name, status in
+                mode = status.st_mode & 0o7777
+                let needed = S_IRUSR | (status.st_mode & S_IFMT == S_IFDIR ? S_IXUSR : 0)
+                if status.st_mode & needed != needed {
+                    fchmodat(folder, name, mode | needed, AT_SYMLINK_NOFOLLOW)
+                }
+            }
+        ) { folder, name, path, status in
+            attributes[path] = Attributes(
+                mode: Int(mode), links: Int(status.st_nlink), modified: Int(status.st_mtimespec.tv_sec),
+                quarantine: quarantine(name, in: folder))
+            return true
+        }
+        return attributes
+    }
+
+    /// The quarantine of the item `name` in `folder`, on a symlink itself, or `nil` when the item
+    /// has none or its owner can't read it.
+    private static func quarantine(_ name: String, in folder: Int32) -> [UInt8]? {
+        let item = openat(folder, name, O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC)
+        guard item >= 0 else {
+            return nil
+        }
+        defer { close(item) }
+        var value = [UInt8](repeating: 0, count: 1024)
+        let read = fgetxattr(item, "com.apple.quarantine", &value, value.count, 0, 0)
+        return read > 0 ? Array(value.prefix(read)) : nil
+    }
+
     /// Gives every item under `root` read and write for its owner, and every folder search, so
     /// it can be read and removed whatever an archive set its modes to.
     static func makeWritable(_ root: URL) {
@@ -71,26 +137,47 @@ enum Disk {
 
     /// Calls `visit` with each item under `root`, its folder, its name and its path, entering
     /// the folders `visit` returns true for. `before` runs before an item is visited.
+    /// The most folders a walk keeps open, besides the one it started from: a test's process
+    /// may have only 256 files open.
+    private static let openFolders = 64
+
+    /// A folder a walk is in: open, or closed while it's past ``openFolders`` from the one the
+    /// walk is in, its path, and its names, up to the next one to visit.
+    private struct Level {
+        var folder: Int32
+        let path: String
+        let names: [String]
+        var next = 0
+    }
+
+    /// Walks in a loop, with a stack of its own: an archive nests folders deeper than a test
+    /// thread's stack holds calls for. Past ``openFolders``, the shallowest folder open is closed,
+    /// and opened again as ".." of the folder in it once the walk comes back up to it.
     private static func walk(
         _ root: URL,
         before: (Int32, String, stat) -> Void = { _, _, _ in },
         _ visit: (Int32, String, String, stat) -> Bool
     ) {
-        let folder = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard folder >= 0 else {
+        let top = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard top >= 0 else {
             return
         }
-        defer { close(folder) }
-        walk(folder, "", before, visit)
-    }
+        var levels = [Level(folder: top, path: "", names: names(in: top))]
+        var firstOpen = 0
+        while let last = levels.indices.last {
+            guard levels[last].next < levels[last].names.count else {
+                let done = levels.removeLast()
+                if let up = levels.indices.last, levels[up].folder < 0 {
+                    levels[up].folder = openat(done.folder, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                    firstOpen = up - 1
+                }
+                close(done.folder)
+                continue
+            }
+            let folder = levels[last].folder
+            let name = levels[last].names[levels[last].next]
+            levels[last].next += 1
 
-    private static func walk(
-        _ folder: Int32,
-        _ relative: String,
-        _ before: (Int32, String, stat) -> Void,
-        _ visit: (Int32, String, String, stat) -> Bool
-    ) {
-        for name in names(in: folder) {
             var status = stat()
             guard fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
                 continue
@@ -99,6 +186,7 @@ enum Disk {
             guard fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
                 continue
             }
+            let relative = levels[last].path
             let path = relative.isEmpty ? name : relative + "/" + name
             guard visit(folder, name, path, status), status.st_mode & S_IFMT == S_IFDIR else {
                 continue
@@ -107,8 +195,12 @@ enum Disk {
             guard inside >= 0 else {
                 continue
             }
-            walk(inside, path, before, visit)
-            close(inside)
+            levels.append(Level(folder: inside, path: path, names: names(in: inside)))
+            if levels.count - 1 - firstOpen > openFolders {
+                firstOpen += 1
+                close(levels[firstOpen].folder)
+                levels[firstOpen].folder = -1
+            }
         }
     }
 
@@ -216,16 +308,7 @@ enum Disk {
         guard !relative.isEmpty else {
             return quarantine(root)
         }
-        return at(relative, under: root) { folder, name in
-            let item = openat(folder, name, O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC)
-            guard item >= 0 else {
-                return nil
-            }
-            defer { close(item) }
-            var value = [UInt8](repeating: 0, count: 1024)
-            let read = fgetxattr(item, "com.apple.quarantine", &value, value.count, 0, 0)
-            return read > 0 ? Array(value.prefix(read)) : nil
-        }
+        return at(relative, under: root) { folder, name in quarantine(name, in: folder) }
     }
 
     /// The process's umask, from the mode a new file gets. Read as macOS reads it, by setting

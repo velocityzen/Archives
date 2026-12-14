@@ -8,23 +8,30 @@ import Testing
 struct MessageProperties {
     typealias Message = ExtractionProcess.Message
 
+    /// Text a failure carries: a name, or any string at all, as libarchive's messages may hold
+    /// anything, NULs, quotes and backslashes too, which JSON has to escape.
+    static let text: Gen<String> = .oneOf(Names.any, .string(), .element(of: ["\"", "\\", "\0", "\u{2028}"]))
+
     /// A failure as a helper reports it, of any kind, carrying drawn text.
     static let failure: Gen<ArchiveError> = .oneOf(
-        Names.any.map { .unsupportedLibrary(version: $0) },
-        Names.any.map { .noDestination($0) },
-        Names.any.map { .unreadable($0) },
-        Names.any.map { .unsafePath($0) },
-        zip(Names.any, Names.any).map { .unwritable(path: $0, message: $1) },
-        zip(Names.any, Gen.int(in: 0...106)).map { .unquarantined(path: $0, errno: Int32($1)) },
-        Names.any.map { .processEnded($0) },
+        text.map { .unsupportedLibrary(version: $0) },
+        text.map { .noDestination($0) },
+        text.map { .unreadable($0) },
+        text.map { .unsafePath($0) },
+        zip(text, text).map { .unwritable(path: $0, message: $1) },
+        zip(text, Gen<Int32>.integer()).map { .unquarantined(path: $0, errno: $1) },
+        text.map { .processEnded($0) },
         .element(of: [.notCompressed, .encrypted, .cancelled, .stalled])
     )
 
     /// Names that could end or begin a message, were it framed some other way: newlines,
     /// other control characters, and the letters messages begin with. A path never has a NUL.
-    static let awkward: Gen<String> = .element(of: [
-        "new\nline", "\n", "\r\n", "tab\t", "\u{1}\u{1F}\u{7F}", "e", "a", "f", "x", "{\"entry\":1}",
-    ])
+    static let awkward: Gen<String> = .oneOf(
+        .element(of: [
+            "new\nline", "\n", "\r\n", "tab\t", "\u{1}\u{1F}\u{7F}", "e", "a", "f", "x", "{\"entry\":1}",
+        ]),
+        Gen<String>.string().map { $0.replacingOccurrences(of: "\0", with: "") }
+    )
 
     /// Any message: an entry at any path, with newlines, control characters and names that
     /// aren't ASCII in it; alive, with how much was read or without; or finished, with a failure
@@ -72,6 +79,47 @@ struct MessageProperties {
 
             #expect(read == messages)
             #expect(reader.pending.isEmpty)
+        }
+    }
+
+    /// A byte a helper's stream may hold when it isn't one the helper wrote: the NUL that ends
+    /// a message, the bytes that begin one, digits, JSON, and anything else.
+    static let streamByte: Gen<UInt8> = .oneOf(
+        .just(Message.end),
+        .element(of: [Message.end] + Array("eafx0123456789-+{}\":".utf8)),
+        .integer()
+    )
+
+    /// Any bytes, read in pieces of any size, end one message at each NUL, in order: what's
+    /// between it and the NUL before, decoded, or `nil` when that's no message. What follows
+    /// the last NUL waits for the read that ends it.
+    @Test
+    func endsAMessageAtEachNul() throws {
+        try property { tc in
+            let stream = try #draw(.array(of: Self.streamByte, count: 0...96), from: tc)
+            let sizes = try #draw(.array(of: Gen.int(in: 1...64), count: 1...8), from: tc)
+
+            var reader = ExtractionProcess.Reader()
+            var read: [Message?] = []
+            var offset = 0
+            var piece = 0
+            while offset < stream.count {
+                let size = min(sizes[piece % sizes.count], stream.count - offset)
+                reader.read(stream[offset..<(offset + size)]) { read.append($0) }
+                offset += size
+                piece += 1
+            }
+
+            let pieces = stream.split(separator: Message.end, omittingEmptySubsequences: false)
+            let messages = pieces.dropLast().map { Message.decode($0) }
+            if messages.contains(where: { $0 == nil }) {
+                try tc.event("a message that's none")
+            }
+            if messages.contains(where: { $0 != nil }) {
+                try tc.event("a message")
+            }
+            #expect(read == messages)
+            #expect(reader.pending == Array(pieces.last ?? []))
         }
     }
 }

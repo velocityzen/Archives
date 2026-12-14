@@ -1,6 +1,7 @@
-import ArchiveKit
 import HegelTesting
 import Testing
+
+@testable import ArchiveKit
 
 @Suite(.hegel)
 struct EntryPathProperties {
@@ -76,6 +77,33 @@ struct EntryPathProperties {
             }
         }
     }
+
+    /// Bytes a path is made of, as libarchive gives a name: slashes and dots, ASCII, the
+    /// pieces of names that aren't ASCII, which split apart aren't UTF-8, and bytes that never
+    /// are, such as 0xFF and a lone continuation. Never a NUL, which ends a C string.
+    static let pathByte: Gen<UInt8> = .oneOf(
+        .element(of: Array("/.a".utf8) + [0xC3, 0xA9, 0xCC, 0x81, 0xE6, 0x97, 0xA5, 0xF0, 0x9F, 0x99, 0x82]),
+        .element(of: [0x80, 0xBF, 0xC0, 0xC1, 0xED, 0xF5, 0xFF]),
+        .integer(in: 1...255)
+    )
+
+    /// A path's bytes, as libarchive gives them, have the relative path the string they
+    /// decode to has, UTF-8 or not: they're split at each "/" byte, and what isn't UTF-8 is
+    /// repaired as decoding repairs it, in the path and in the failure's message alike.
+    @Test
+    func readsBytesAsTheStringTheyDecodeTo() throws {
+        try property { tc in
+            let bytes = try #draw(.array(of: Self.pathByte, count: 0...24), from: tc)
+            let string = String(decoding: bytes, as: UTF8.self)
+            if Array(string.utf8) != bytes {
+                try tc.event("not UTF-8")
+            }
+
+            let relative = bytes.withUnsafeBufferPointer { EntryPath.relative($0) }
+
+            #expect(relative == EntryPath.relative(string))
+        }
+    }
 }
 
 @Suite(.hegel)
@@ -141,6 +169,92 @@ struct ArchiveFormatProperties {
             let expected = ["", ".", ".."].contains(base) ? name : base
             #expect(format.outputName(forFilename: name) == expected)
             #expect(format.outputName(forFilename: base + ".txt") == base + ".txt")
+        }
+    }
+
+    /// A piece of a file's name: a dot; a character that makes one Character with the one after
+    /// it, as U+0600 does a dot; one that makes one with the one before it, as a combining mark
+    /// does; a letter that isn't ASCII but lowercases to one, as the Kelvin sign does; a
+    /// format's extension; or any name.
+    static let namePiece: Gen<String> = .oneOf(
+        .element(of: [
+            ".", "\u{600}", "\u{6DD}", "\u{110BD}", "\u{301}", "\u{200D}", "\u{FE0F}", "\u{212A}", "İ", "🙂", " ",
+        ]),
+        anyCaseExtension,
+        Names.any
+    )
+
+    /// One of `extensions`, each letter in either case.
+    static func anyCase(_ extensions: [String]) -> Gen<String> {
+        Gen.element(of: extensions).flatMap { fileExtension in
+            Gen.array(of: .bool(), count: fileExtension.count...fileExtension.count).map { upper in
+                String(zip(fileExtension, upper).map { $1 ? Character($0.uppercased()) : $0 })
+            }
+        }
+    }
+
+    /// A format's extension, each letter in either case.
+    static let anyCaseExtension: Gen<String> = anyCase(ArchiveFormat.all.flatMap(\.fileExtensions))
+
+    /// A name that mostly ends in a dot and a format's extension, one of `extensions` or any,
+    /// after any pieces, and sometimes has a piece in place of the dot, or one after the
+    /// extension.
+    static func name(_ tc: TestCase, ending extensions: [String]) throws -> String {
+        let pieces = try tc.draw(.array(of: namePiece, count: 0...4), named: "pieces")
+        let dot = try tc.draw(.oneOf(.just("."), namePiece), named: "dot")
+        let fileExtension = try tc.draw(.oneOf(anyCase(extensions), anyCaseExtension), named: "fileExtension")
+        let after = try tc.draw(.bool(probability: 0.2), named: "after") ? try tc.draw(namePiece, named: "piece") : ""
+        return pieces.joined() + dot + fileExtension + after
+    }
+
+    /// Whether `name`'s bytes end with a dot and `fileExtension`, each ASCII letter in either
+    /// case: the extension the Finder and Launch Services read, which picks the app that opens
+    /// the file.
+    static func endsWith(_ name: String, _ fileExtension: String) -> Bool {
+        let suffix = Array(("." + fileExtension).utf8)
+        let bytes = Array(name.utf8)
+        guard bytes.count >= suffix.count else {
+            return false
+        }
+        return zip(bytes.suffix(suffix.count), suffix).allSatisfy { byte, wanted in
+            (byte >= 0x41 && byte <= 0x5A ? byte | 0x20 : byte) == wanted
+        }
+    }
+
+    /// The format of a name is the one with the longest extension its bytes end with, after a
+    /// dot and in any case, whatever comes before the dot: a name Archives was asked to open
+    /// by its extension has the format of that extension.
+    @Test
+    func findsTheFormatByTheNamesLastBytes() throws {
+        try property { tc in
+            let name = try Self.name(tc, ending: ArchiveFormat.all.flatMap(\.fileExtensions))
+
+            let expected = ArchiveFormat.all
+                .flatMap { format in format.fileExtensions.map { (format, $0) } }
+                .filter { Self.endsWith(name, $0.1) }
+                .max { $0.1.count < $1.1.count }?
+                .0
+            if expected != nil { try tc.event("has a format") }
+            #expect(ArchiveFormat.format(forFilename: name) == expected)
+        }
+    }
+
+    /// A compressed file is extracted as its name without the bytes of the longest of its
+    /// format's extensions the name ends with, and the dot before it, unless that leaves
+    /// nothing, `.` or `..`, whatever comes before the dot.
+    @Test
+    func namesTheOutputByTheNamesLastBytes() throws {
+        try property { tc in
+            let format = try #draw(.element(of: [ArchiveFormat.gzip, .bzip2]), from: tc)
+            let name = try Self.name(tc, ending: format.fileExtensions)
+
+            let stripped = format.fileExtensions
+                .filter { Self.endsWith(name, $0) }
+                .max { $0.count < $1.count }
+                .map { String(decoding: name.utf8.dropLast($0.utf8.count + 1), as: UTF8.self) }
+            if stripped != nil { try tc.event("has the format's extension") }
+            let expected = stripped.flatMap { ["", ".", ".."].contains($0) ? nil : $0 } ?? name
+            #expect(format.outputName(forFilename: name) == expected)
         }
     }
 }

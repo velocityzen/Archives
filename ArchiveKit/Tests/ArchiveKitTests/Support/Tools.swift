@@ -59,14 +59,15 @@ enum Fixtures {
 func extract(
     _ source: URL,
     as format: ArchiveFormat,
-    into destination: URL
+    into destination: URL,
+    onEntry: @escaping @Sendable (String) -> Void = { _ in }
 ) async -> Result<Void, ArchiveError>? {
     guard !Task.isCancelled else {
         return nil
     }
     let first = FirstResult()
     let extraction = Task.detached {
-        first.resume(await TestExtractor.extract(source, as: format, into: destination))
+        first.resume(await TestExtractor.extract(source, as: format, into: destination, onEntry: onEntry))
     }
     return await withTaskCancellationHandler {
         await first.value()

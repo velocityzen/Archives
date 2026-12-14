@@ -99,6 +99,10 @@ enum LibArchive {
     private static func openReader(_ path: String, layout: ArchiveFormat.Layout) -> Result<
         OpaquePointer, ArchiveError
     > {
+        // Given an empty path, libarchive reads standard input, which isn't the archive.
+        guard !path.isEmpty else {
+            return .failure(.unreadable("The archive's path is empty."))
+        }
         guard let reader = archive_read_new() else {
             return .failure(.unreadable("libarchive is out of memory."))
         }

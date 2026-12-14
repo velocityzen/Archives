@@ -617,6 +617,25 @@ struct CancellationTests {
     }
 }
 
+/// An extraction reads its archive from the path it's given.
+@Suite(.timeLimit(.minutes(1)))
+struct SourceTests {
+    /// An archive whose path is empty fails as unreadable, whatever its format, and nothing is
+    /// written: libarchive, given an empty path, reads standard input, which isn't the archive.
+    @Test
+    func failsOnAnEmptyPath() async throws {
+        let sandbox = Sandbox()
+        let source = try #require(URL(string: "file:"))
+        try #require(source.path.isEmpty)
+
+        for format in [ArchiveFormat.zip, .gzip] {
+            let result = await TestExtractor.extract(source, as: format, into: sandbox.destination)
+            #expect(result.failure?.kind == "unreadable", "\(format.identifier): \(result)")
+        }
+        #expect(Disk.items(under: sandbox.destination).isEmpty)
+    }
+}
+
 /// An extraction needs a folder to extract into.
 @Suite
 struct DestinationTests {

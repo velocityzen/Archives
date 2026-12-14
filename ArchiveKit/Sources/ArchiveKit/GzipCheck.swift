@@ -9,7 +9,8 @@ import zlib
 /// length. A .gz of several members, as bgzip makes them or cat joins them, has the last
 /// member's trailer there, which only that member's data matches, so it isn't checked; nor is
 /// one with anything after its trailer. Neither is a .tar.gz: libarchive hands on its entries'
-/// data, not the tar it inflates.
+/// data, not the tar it inflates. Nor is a .gz that isn't a file, such as a FIFO, whose trailer
+/// can't be read again once libarchive has read it.
 struct GzipCheck {
     private var crc = crc32(0, nil, 0)
     private var length: Int64 = 0
@@ -42,16 +43,19 @@ struct GzipCheck {
     }
 
     /// The CRC and the length of the data, modulo 2^32, which a gzip member's trailer holds in
-    /// its last 8 bytes, little-endian: here the last 8 bytes of the file at `path`.
+    /// its last 8 bytes, little-endian: here the last 8 bytes of the file at `path`, or `nil`
+    /// when it isn't a file. Opening a FIFO without O_NONBLOCK waits for a writer, which has gone
+    /// once libarchive has read it.
     private static func trailer(of path: String) -> (crc: UInt32, length: UInt32)? {
         // Through withCString: a String passed as the path is copied to an object first.
-        let file = path.withCString { open($0, O_RDONLY | O_CLOEXEC) }
+        let file = path.withCString { open($0, O_RDONLY | O_NONBLOCK | O_CLOEXEC) }
         guard file >= 0 else {
             return nil
         }
         defer { close(file) }
+        var status = stat()
         var trailer: (crc: UInt32, length: UInt32) = (0, 0)
-        guard lseek(file, -8, SEEK_END) >= 0,
+        guard fstat(file, &status) == 0, status.st_mode & S_IFMT == S_IFREG, lseek(file, -8, SEEK_END) >= 0,
             withUnsafeMutableBytes(of: &trailer, { read(file, $0.baseAddress, 8) }) == 8
         else {
             return nil

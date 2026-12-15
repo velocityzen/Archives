@@ -138,24 +138,35 @@ struct GzipProperties {
 
     /// A .gz of several members, or a .bz2 of several streams, as cat makes by joining such
     /// files, empty ones too, extracts to their data joined, as gunzip and bunzip2 extract it.
+    /// A member's data may itself be a compressed file, of gzip, bzip2 or xz, which is extracted
+    /// as it is: gunzip and bunzip2 decompress once.
     @Test
     func extractsEveryMember() async throws {
         try await property { tc in
             let bzip2 = try #draw(.bool(), from: tc)
             let method: Gen<Method> = bzip2 ? .just(.bzip2) : .element(of: [.stored, .deflated])
-            let members = try #draw(.array(of: zip(Contents.any, method), count: 1...4), from: tc)
+            let held: Gen<WriteFilter> = .element(of: WriteFilter.allCases)
+            let members = try #draw(.array(of: zip(zip(Contents.any, held), method), count: 1...4), from: tc)
             if members.count > 1 { try tc.event(bzip2 ? "several bzip2 streams" : "several gzip members") }
-            if members.dropLast().contains(where: { $0.0.isEmpty }) { try tc.event("an empty member before the last") }
+            if members.dropLast().contains(where: { $0.0.0.isEmpty }) {
+                try tc.event("an empty member before the last")
+            }
+            if members.contains(where: { $0.0.1 != .none }) { try tc.event("a member that holds a compressed file") }
 
             let sandbox = Sandbox()
             var bytes: [UInt8] = []
-            for (contents, method) in members {
-                let data = [Entry(path: "data", kind: .file(contents))]
+            var joined: [UInt8] = []
+            for ((contents, held), method) in members {
+                let file = [Entry(path: "data", kind: .file(contents))]
+                let data =
+                    held == .none ? contents : try ArchiveWriter.bytes(file, format: .raw, filter: held, in: sandbox)
+                let entries = [Entry(path: "data", kind: .file(data))]
                 switch method {
-                    case .stored: bytes += Gzip.stored(contents).bytes
-                    case .deflated: bytes += try ArchiveWriter.bytes(data, format: .raw, filter: .gzip, in: sandbox)
-                    case .bzip2: bytes += try ArchiveWriter.bytes(data, format: .raw, filter: .bzip2, in: sandbox)
+                    case .stored: bytes += Gzip.stored(data).bytes
+                    case .deflated: bytes += try ArchiveWriter.bytes(entries, format: .raw, filter: .gzip, in: sandbox)
+                    case .bzip2: bytes += try ArchiveWriter.bytes(entries, format: .raw, filter: .bzip2, in: sandbox)
                 }
+                joined += data
             }
             let format = bzip2 ? ArchiveFormat.bzip2 : .gzip
             let archive = sandbox.file("joined." + format.fileExtensions[0])
@@ -166,7 +177,7 @@ struct GzipProperties {
             #expect(result.failure == nil)
             #expect(
                 Disk.items(under: sandbox.destination)
-                    == [Item(path: "joined", kind: .file(contents: members.flatMap(\.0), executable: false))])
+                    == [Item(path: "joined", kind: .file(contents: joined, executable: false))])
         }
     }
 

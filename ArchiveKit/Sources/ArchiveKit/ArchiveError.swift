@@ -9,7 +9,8 @@ public enum ArchiveError: Error, Equatable, Sendable, Codable {
     /// libarchive can't read the archive: it's in no format it knows, or damaged. The message is
     /// libarchive's.
     case unreadable(String)
-    /// A file named as compressed, such as a .gz, that isn't.
+    /// A file named as compressed, such as a .gz, that isn't, or isn't in the format its name
+    /// gives, such as a .gz of bzip2 data.
     case notCompressed
     /// The archive, or an entry in it, is encrypted. Passwords aren't supported.
     case encrypted
@@ -40,7 +41,7 @@ extension ArchiveError: LocalizedError {
             case .unreadable(let message):
                 message
             case .notCompressed:
-                "The file isn't compressed."
+                "The file isn't compressed, or not as its name says."
             case .encrypted:
                 "Password-protected archives aren't supported."
             case .unsafePath(let path):

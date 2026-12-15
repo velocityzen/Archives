@@ -19,14 +19,17 @@ enum LibArchive {
             : .failure(.unsupportedLibrary(version: version))
     }
 
-    /// A reader of the file at `path`, freed once used. An archive reads with every format but
-    /// raw; a compressed file with raw alone, so a .gz holding a zip is extracted as the zip,
-    /// as gunzip would, and must be compressed.
-    static func reader(_ path: String, layout: ArchiveFormat.Layout) -> Bracket<
+    /// A reader of the file at `path`, freed once used. An archive reads with every filter and
+    /// every format but raw. A compressed file reads with raw alone, and with its format's
+    /// filter applied once, so a .gz holding a zip is extracted as the zip, and one holding a
+    /// .gz as that .gz, as gunzip extracts them. It must be compressed in its format.
+    static func reader(_ path: String, format: ArchiveFormat) -> Bracket<
         OpaquePointer, ArchiveError
     > {
-        Bracket(
-            acquire: { openReader(path, layout: layout) },
+        // Taken out of the format, as a closure holding it retains each of its strings.
+        let (layout, filter) = (format.layout, filter(of: format))
+        return Bracket(
+            acquire: { openReader(path, layout: layout, filter: filter) },
             dispose: { reader in
                 archive_read_free(reader)
                 return .success(())
@@ -96,9 +99,9 @@ enum LibArchive {
         )
     }
 
-    private static func openReader(_ path: String, layout: ArchiveFormat.Layout) -> Result<
-        OpaquePointer, ArchiveError
-    > {
+    private static func openReader(
+        _ path: String, layout: ArchiveFormat.Layout, filter: Int32?
+    ) -> Result<OpaquePointer, ArchiveError> {
         // Given an empty path, libarchive reads standard input, which isn't the archive.
         guard !path.isEmpty else {
             return .failure(.unreadable("The archive's path is empty."))
@@ -106,11 +109,23 @@ enum LibArchive {
         guard let reader = archive_read_new() else {
             return .failure(.unreadable("libarchive is out of memory."))
         }
-        archive_read_support_filter_all(reader)
         switch layout {
             case .archive:
+                archive_read_support_filter_all(reader)
                 archive_read_support_format_all(reader)
             case .compressedFile:
+                // Appended, not bid for: libarchive bids every filter it has again on what one
+                // decompresses, so a .gz of a .gz was decompressed twice, and data that looked
+                // like lzma failed as damaged lzma.
+                guard let filter else {
+                    archive_read_free(reader)
+                    return .failure(.unreadable("ArchiveKit has no filter for this compressed file."))
+                }
+                guard archive_read_append_filter(reader, filter) >= ARCHIVE_WARN else {
+                    let failure = readFailure(reader)
+                    archive_read_free(reader)
+                    return .failure(failure)
+                }
                 // Raw doesn't bid on a stream of nothing, which empty reads as no entry.
                 archive_read_support_format_raw(reader)
                 archive_read_support_format_empty(reader)
@@ -121,13 +136,32 @@ enum LibArchive {
             archive_read_free(reader)
             return .failure(failure)
         }
-        // Raw reads anything; with only the filter that passes data through, it's not
-        // compressed.
-        guard layout == .archive || archive_filter_count(reader) > 1 else {
-            archive_read_free(reader)
-            return .failure(.notCompressed)
+        if layout == .compressedFile {
+            // A filter that fails before it gives a byte, as on a file cut off, fails while
+            // libarchive picks the format, which drops the failure and reads nothing. It's
+            // still the reader's error.
+            guard archive_errno(reader) == 0 else {
+                let failure = readFailure(reader)
+                archive_read_free(reader)
+                return .failure(failure)
+            }
+            // A filter takes no byte of a file that doesn't start with its header: the file
+            // isn't compressed, or not in its format.
+            guard archive_filter_bytes(reader, -1) > 0 else {
+                archive_read_free(reader)
+                return .failure(.notCompressed)
+            }
         }
         return .success(reader)
+    }
+
+    /// The libarchive filter a compressed file of `format` is in.
+    private static func filter(of format: ArchiveFormat) -> Int32? {
+        switch format.identifier {
+            case ArchiveFormat.gzip.identifier: ARCHIVE_FILTER_GZIP
+            case ArchiveFormat.bzip2.identifier: ARCHIVE_FILTER_BZIP2
+            default: nil
+        }
     }
 
     /// The path the entry is a hard link to, if it's one.

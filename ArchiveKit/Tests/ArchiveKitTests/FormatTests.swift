@@ -112,6 +112,97 @@ struct FormatTests {
         #expect(Disk.items(under: sandbox.destination).isEmpty)
     }
 
+    /// The compressed file each tool makes.
+    static let compressing = ["gzip": ArchiveFormat.gzip, "bzip2": .bzip2]
+
+    /// Compresses the file at `path` with `tool`, keeping it, and returns the compressed file.
+    /// Read from standard input, as bzip2 refuses a file whose name says it's compressed.
+    func compress(_ path: URL, with tool: String) throws -> URL {
+        let format = try #require(Self.compressing[tool])
+        let compressed = path.deletingLastPathComponent().appendingPathComponent(
+            path.lastPathComponent + "." + format.fileExtensions[0])
+        try make("/bin/sh", ["-c", #""$0" -c < "$1" > "$2""#, "/usr/bin/\(tool)", path.path, compressed.path])
+        return compressed
+    }
+
+    /// A file compressed in the other format than its name gives fails as not compressed, as
+    /// gunzip and bunzip2 fail it, and leaves nothing.
+    @Test(arguments: [("bzip2", ArchiveFormat.gzip), ("gzip", ArchiveFormat.bzip2)])
+    func refusesAFileCompressedInAnotherFormat(_ tool: String, _ format: ArchiveFormat) async throws {
+        let sandbox = Sandbox()
+        let file = sandbox.file("notes.txt")
+        FileManager.default.createFile(atPath: file.path, contents: Data("notes\n".utf8))
+        let archive = sandbox.file("notes.txt.\(format.fileExtensions[0])")
+        try FileManager.default.moveItem(at: try compress(file, with: tool), to: archive)
+
+        let result = await TestExtractor.extract(archive, as: format, into: sandbox.destination)
+
+        #expect(result.failure == .notCompressed)
+        #expect(Disk.items(under: sandbox.destination).isEmpty)
+    }
+
+    /// A compressed file that holds a compressed file is decompressed once, as gunzip and
+    /// bunzip2 decompress it: it extracts as the file it holds, still compressed. libarchive
+    /// bids its filters again on what one decompresses, which decompressed it twice.
+    @Test(arguments: [("gzip", "gzip"), ("bzip2", "bzip2"), ("gzip", "bzip2"), ("bzip2", "gzip")])
+    func decompressesOnce(_ outer: String, _ inner: String) async throws {
+        let sandbox = Sandbox()
+        let file = sandbox.file("notes.txt")
+        FileManager.default.createFile(atPath: file.path, contents: Data("notes\n".utf8))
+        let held = try compress(file, with: inner)
+        let archive = try compress(held, with: outer)
+        let format = try #require(Self.compressing[outer])
+
+        try await TestExtractor.extract(archive, as: format, into: sandbox.destination).get()
+
+        let contents = try [UInt8](Data(contentsOf: held))
+        #expect(
+            Disk.items(under: sandbox.destination) == [
+                Item(path: held.lastPathComponent, kind: .file(contents: contents, executable: false))
+            ])
+    }
+
+    /// Data that libarchive takes for an lzma stream once it's decompressed, three 0 bytes then
+    /// 0, 1, 2 and on, extracts as it is, as gunzip and bunzip2 extract it: libarchive's bids
+    /// took it for lzma, and failed it as damaged lzma.
+    @Test(arguments: ["gzip", "bzip2"])
+    func extractsDataThatLooksCompressed(_ tool: String) async throws {
+        let sandbox = Sandbox()
+        let contents: [UInt8] = [0, 0, 0] + (0..<240).map { UInt8($0) }
+        let file = sandbox.file("counted")
+        FileManager.default.createFile(atPath: file.path, contents: Data(contents))
+        let archive = try compress(file, with: tool)
+        let format = try #require(Self.compressing[tool])
+
+        try await TestExtractor.extract(archive, as: format, into: sandbox.destination).get()
+
+        #expect(
+            Disk.items(under: sandbox.destination) == [
+                Item(path: "counted", kind: .file(contents: contents, executable: false))
+            ])
+    }
+
+    /// A compressed file cut off fails as unreadable, as gunzip and bunzip2 fail it, whether
+    /// it's cut after its header but before its filter gives a byte, a failure libarchive
+    /// drops as it picks the format, or cut before its end. The .gz's header, with the name
+    /// "notes.txt", is 20 bytes.
+    @Test(arguments: [("gzip", 30), ("gzip", -9), ("bzip2", 20), ("bzip2", -5)])
+    func failsOnAFileCutOff(_ tool: String, _ length: Int) async throws {
+        let sandbox = Sandbox()
+        let file = sandbox.file("notes.txt")
+        let contents = (0..<200_000).map { UInt8(truncatingIfNeeded: $0 &* 7) }
+        FileManager.default.createFile(atPath: file.path, contents: Data(contents))
+        let archive = try compress(file, with: tool)
+        let whole = try [UInt8](Data(contentsOf: archive))
+        let cut = length > 0 ? Array(whole.prefix(length)) : Array(whole.dropLast(-length))
+        try Data(cut).write(to: archive)
+        let format = try #require(Self.compressing[tool])
+
+        let result = await TestExtractor.extract(archive, as: format, into: sandbox.destination)
+
+        #expect(result.failure?.kind == "unreadable", "\(result)")
+    }
+
     /// A zip or a 7z whose data fails its CRC fails as unreadable, with libarchive's message, as
     /// tar fails it, though 7-Zip's reader only warns of it. Each is stored, so its file's data
     /// is in it as it is, and only the CRC can catch a byte changed in it.

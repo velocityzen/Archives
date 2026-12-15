@@ -191,7 +191,7 @@ struct Extraction {
         quarantined: inout Set<String>,
         folders: inout [String: Folder]
     ) -> Result<Void, ArchiveError> {
-        let handles = LibArchive.reader(source, layout: format.layout)
+        let handles = LibArchive.reader(source, format: format)
             .flatMap { reader in LibArchive.diskWriter().map { writer in (reader, writer) } }
 
         let umask = LibArchive.umask()

@@ -1,10 +1,11 @@
-# A tag vX.Y.Z pushed releases its commit as X.Y.Z, its notes the committed
-# release.md, which the release then removes from main: the app built and
-# signed with the Developer ID, notarized and stapled, in a DMG signed,
-# notarized and stapled too, signed for Sparkle and added, with the notes,
-# to docs/appcast.xml, which GitHub Pages serves. Run by hand (Actions →
-# Release macOS App → Run workflow), it builds, signs and notarizes the DMG
-# as an artifact to download, and releases nothing.
+# A version tag pushed, such as 0.8.0, with no v, releases its commit as
+# that version, its notes the committed release.md, which the release then
+# removes from main: the app built and signed with the Developer ID,
+# notarized and stapled, in a DMG signed, notarized and stapled too, signed
+# for Sparkle and added, with the notes, to docs/appcast.xml, which GitHub
+# Pages serves. Run by hand (Actions → Release macOS App → Run workflow), it
+# builds, signs and notarizes the DMG as an artifact to download, and
+# releases nothing.
 #
 # zizmor, the notes' check, signing, notarizing, the DMG, Sparkle and
 # publishing are velocityzen/actions' steps, pinned to a commit. The
@@ -17,7 +18,8 @@ name: Release macOS App
 
 on:
   push:
-    tags: ["v*"]
+    # X.Y.Z only: another tag releases nothing.
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
 permissions: {}
@@ -51,9 +53,9 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          version=${TAG#v}
+          version=$TAG
           if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version"; then
-            echo "::error::$TAG isn't a version tag, such as v0.2.0"
+            echo "::error::$TAG isn't a version tag, such as 0.8.0"
             exit 1
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
@@ -187,8 +189,7 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
-      # To tag the commit, make the release, remove release.md and commit
-      # the appcast.
+      # To make the release, remove release.md and commit the appcast.
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,12 +207,11 @@ jobs:
       - name: Keep the notes
         run: cp release.md "$RUNNER_TEMP/release.md"
 
-      # Tagged X.Y.Z on the commit built, as Archives' releases are.
+      # Of the tag pushed, on the commit built.
       - name: The release
         uses: velocityzen/actions/github-release@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           tag: ${{ needs.notes.outputs.version }}
-          target: ${{ github.sha }}
           files: ${{ runner.temp }}/dmg/Archives.dmg
           remove-notes: "true"
 

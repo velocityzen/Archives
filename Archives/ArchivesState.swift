@@ -7,8 +7,18 @@ struct ArchiveItem: Identifiable, Equatable {
     /// How much of the archive has been read while it extracts, from 0 to 1, once its helper
     /// has said.
     var progress: Double?
+    /// Where the archive was queued from, which tells where the main window goes.
+    var source = Source.elsewhere
 
     var filename: String { url.lastPathComponent }
+
+    /// Where an archive was queued from.
+    enum Source: Equatable {
+        /// Opened with the app from outside its window, such as from Finder or on its Dock icon.
+        case elsewhere
+        /// Dropped on the main window, or chosen in its open panel.
+        case window
+    }
 
     enum ItemStatus: Equatable {
         case pending
@@ -130,11 +140,11 @@ class ArchivesState {
         }
     }
 
-    /// Queues the archive at `url`, unless the queue is stopping, as the app quits. One waiting
-    /// or extracting isn't queued twice; one that's done or failed is queued again, in place of
-    /// what it was, as it may have been downloaded again, or what it extracted removed. The app
-    /// doesn't quit while it extracts: a wait to quit is cancelled.
-    func enqueue(_ url: URL) {
+    /// Queues the archive at `url`, from `source`, unless the queue is stopping, as the app quits.
+    /// One waiting or extracting isn't queued twice; one that's done or failed is queued again,
+    /// in place of what it was, as it may have been downloaded again, or what it extracted
+    /// removed. The app doesn't quit while it extracts: a wait to quit is cancelled.
+    func enqueue(_ url: URL, from source: ArchiveItem.Source = .elsewhere) {
         guard !isStopping else { return }
         guard ArchiveRegistry.isSupported(url: url) else { return }
         let isQueued = items.contains {
@@ -145,13 +155,13 @@ class ArchivesState {
         quitting?.cancel()
         quitting = nil
         items.removeAll { $0.url == url }
-        items.append(ArchiveItem(url: url, status: .pending))
+        items.append(ArchiveItem(url: url, status: .pending, source: source))
         processQueue()
     }
 
-    func enqueue(_ urls: [URL]) {
+    func enqueue(_ urls: [URL], from source: ArchiveItem.Source = .elsewhere) {
         for url in urls {
-            enqueue(url)
+            enqueue(url, from: source)
         }
     }
 

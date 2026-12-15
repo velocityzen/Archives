@@ -82,7 +82,7 @@ struct ArchiveView: View {
         .dropDestination(for: URL.self) { urls, _ in
             let supportedUrls = urls.filter { ArchiveRegistry.isSupported(url: $0) }
             guard !supportedUrls.isEmpty else { return false }
-            state.enqueue(supportedUrls)
+            state.enqueue(supportedUrls, from: .window)
             return true
         } isTargeted: { targeted in
             isTargeted = targeted
@@ -157,7 +157,7 @@ struct ArchiveView: View {
 
     private func chooseArchives() {
         picker.choose { urls in
-            state.enqueue(urls)
+            state.enqueue(urls, from: .window)
         }
     }
 

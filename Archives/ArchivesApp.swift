@@ -25,11 +25,12 @@ struct ArchivesApp: App {
                 onUpdateBar: { await mainWindow.setUpdateBar(height: $0) }
             )
             .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
-            .onChange(of: state.items.map(\.id)) { old, new in
-                // An archive queued, by a drop or from Finder.
-                if new.contains(where: { !old.contains($0) }) {
-                    mainWindow.showQueue()
-                }
+            .onChange(of: state.items.map(\.id)) { old, _ in
+                // Archives queued: from Finder, the window goes out of the way of what's on the
+                // screen; dropped on it or chosen in its panel, it stays where it is.
+                let queued = state.items.filter { !old.contains($0.id) }
+                guard !queued.isEmpty else { return }
+                mainWindow.showQueue(from: queued.contains { $0.source == .elsewhere } ? .elsewhere : .window)
             }
             .onChange(of: updates.state != .idle, initial: true) { _, isShown in
                 // The app stays open while an update shows.
@@ -39,7 +40,7 @@ struct ArchivesApp: App {
                 appDelegate.state = state
             }
             .onOpenURL { url in
-                state.enqueue(url)
+                state.enqueue(url, from: .elsewhere)
             }
         }
         // The content's minimum, and no maximum: MainWindow sizes it, not SwiftUI, as its content

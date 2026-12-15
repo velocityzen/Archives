@@ -843,8 +843,9 @@ struct QueueTests {
         #expect(state.items.allSatisfy { if case .error = $0.status { true } else { false } })
     }
 
-    /// An archive that's done or failed, queued again, extracts again, in place of what it was;
-    /// one waiting or extracting isn't queued twice.
+    /// An archive that's done or failed, queued again, extracts again, in place of what it was,
+    /// and from where it's queued from now; one waiting or extracting isn't queued twice, and
+    /// keeps where it was queued from.
     @Test
     func queuesAnArchiveAgainOnceItsDone() async throws {
         let folder = try Self.folder()
@@ -868,17 +869,19 @@ struct QueueTests {
         let failing = folder.appending(path: "failing.zip")
         let slow = folder.appending(path: "slow.zip")
 
-        state.enqueue(failing)
+        state.enqueue(failing, from: .window)
         await Self.until { state.hasCompleted }
         #expect(state.hasErrors)
+        #expect(state.items.map(\.source) == [.window])
 
         state.enqueue(slow)
         state.enqueue(failing)
         // Extracting, and waiting.
-        state.enqueue(slow)
-        state.enqueue(failing)
+        state.enqueue(slow, from: .window)
+        state.enqueue(failing, from: .window)
         #expect(state.items.map(\.url) == [slow, failing])
         #expect(state.items.map(\.status) == [.extracting, .pending])
+        #expect(state.items.map(\.source) == [.elsewhere, .elsewhere])
 
         gate.open()
         await Self.until { state.hasCompleted }
@@ -983,7 +986,7 @@ struct MainWindowTests {
         await Self.settle()
         #expect(Self.saved(store) == left)
 
-        placement.showQueue()
+        placement.showQueue(from: .elsewhere)
         #expect(window.frame == Self.topRight(of: window))
         // Where it's moved with archives queued isn't remembered.
         window.setFrame(CGRect(x: 200, y: 200, width: 300, height: 300), display: false)
@@ -1038,7 +1041,7 @@ struct MainWindowTests {
         let placement = MainWindow(store: store)
         placement.attach(window, isEmpty: true)
         // An archive opened from Finder, before the window shows.
-        placement.showQueue()
+        placement.showQueue(from: .elsewhere)
         window.setFrame(CGRect(x: 10, y: 10, width: 260, height: 260), display: false)
         await Self.settle()
         #expect(window.frame == Self.topRight(of: window))
@@ -1065,7 +1068,7 @@ struct MainWindowTests {
 
         // Placed for archives queued while the bar shows, at the minimum with room for it.
         await placement.setUpdateBar(height: UpdateBar.height)
-        placement.showQueue()
+        placement.showQueue(from: .elsewhere)
         #expect(window.frame.height == queued.height + UpdateBar.height)
         #expect(Self.saved(store) == nil)
     }
@@ -1164,25 +1167,58 @@ struct MainWindowTests {
         #expect(Self.saved(store) == left)
     }
 
-    /// Archives queued as the window grows for an update put it at the top right, with room for
-    /// the bar: the animation doesn't set its frames over that.
-    @Test
-    func placesTheQueueOverTheWindowsAnimation() async {
+    /// Archives queued as the window grows for an update put it where they put it, with room for
+    /// the bar: at the top right from Finder, and at its top left from the window. The animation
+    /// doesn't set its frames over that.
+    @Test(arguments: [ArchiveItem.Source.elsewhere, .window])
+    func placesTheQueueOverTheWindowsAnimation(from source: ArchiveItem.Source) async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
         let placement = MainWindow(store: store, reducesMotion: { false })
         placement.attach(window, isEmpty: true)
-        window.setFrame(CGRect(x: 120, y: 300, width: 320, height: 280), display: false)
+        let left = CGRect(x: 120, y: 300, width: 320, height: 280)
+        window.setFrame(left, display: false)
         await Self.settle()
 
         let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
         try? await Task.sleep(for: .milliseconds(50))
-        placement.showQueue()
+        placement.showQueue(from: source)
         await growing.value
         // Past where the animation would end.
         try? await Task.sleep(for: .seconds(UpdateBar.duration))
-        #expect(window.frame == Self.grown(Self.topRight(of: window)))
+        let size = Self.minimumFrame(of: window)
+        let queued =
+            source == .elsewhere
+            ? Self.topRight(of: window)
+            : CGRect(x: left.minX, y: left.maxY - size.height, width: size.width, height: size.height)
+        #expect(window.frame == Self.grown(queued))
+    }
+
+    /// Archives from the window as it grows for an update at its screen's bottom, which moves its
+    /// top up, leave its top where the growth takes it, not where it is on the way.
+    @Test
+    func placesTheQueueFromTheWindowWhereItsGrowthTakesIt() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let screen = NSScreen.screens[0].visibleFrame
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { false })
+        placement.attach(window, isEmpty: true)
+        let low = CGRect(x: screen.minX + 120, y: screen.minY, width: 320, height: 280)
+        window.setFrame(low, display: false)
+        await Self.settle()
+
+        let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
+        try? await Task.sleep(for: .milliseconds(50))
+        placement.showQueue(from: .window)
+        await growing.value
+        // Past where the animation would end.
+        try? await Task.sleep(for: .seconds(UpdateBar.duration))
+        // The growth keeps the bottom at the screen's, so it takes the top up by the bar.
+        #expect(window.frame.maxY == low.maxY + UpdateBar.height)
+        #expect(window.frame.minX == low.minX)
+        #expect(window.frame.width == Self.minimumFrame(of: window).width)
     }
 
     /// As archives extract, the window is as tall as the queue, its top where it is, and no
@@ -1227,12 +1263,69 @@ struct MainWindowTests {
         placement.setQueue(height: 300)
         #expect(window.frame == left)
 
-        placement.showQueue()
+        placement.showQueue(from: .elsewhere)
         let corner = Self.topRight(of: window)
         #expect(window.contentLayoutRect.height == 300)
         #expect(window.frame.maxX == corner.maxX)
         #expect(window.frame.maxY == corner.maxY)
         #expect(Self.saved(store) == left)
+    }
+
+    /// Archives dropped on the window, or chosen in its open panel, leave its top left where it
+    /// is, where the user looks: it takes its minimum width and the queue's height there. More
+    /// from it leave it where its user moves it, and more from Finder put it at the top right.
+    @Test
+    func staysWhereItIsWithArchivesFromIt() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let screen = NSScreen.screens[0].visibleFrame
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+        let left = CGRect(x: screen.minX + 120, y: screen.minY + 300, width: 320, height: 280)
+        window.setFrame(left, display: false)
+        await Self.settle()
+
+        placement.setQueue(height: 150)
+        placement.showQueue(from: .window)
+        #expect(window.frame.minX == left.minX)
+        #expect(window.frame.maxY == left.maxY)
+        #expect(window.frame.width == Self.minimumFrame(of: window).width)
+        #expect(window.contentLayoutRect.height == 150)
+        #expect(Self.saved(store) == left)
+
+        let moved = window.frame.offsetBy(dx: 200, dy: -100)
+        window.setFrame(moved, display: false)
+        await Self.settle()
+        placement.showQueue(from: .window)
+        #expect(window.frame == moved)
+
+        placement.showQueue(from: .elsewhere)
+        let corner = Self.topRight(of: window)
+        #expect(window.frame.maxX == corner.maxX)
+        #expect(window.frame.maxY == corner.maxY)
+        #expect(Self.saved(store) == left)
+    }
+
+    /// Archives from the window that make it reach below its screen move it up, `margin` from
+    /// the screen's bottom, its left where it is.
+    @Test
+    func movesUpForAQueueFromItBelowItsScreen() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let screen = NSScreen.screens[0].visibleFrame
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+        let low = CGRect(x: screen.minX + 120, y: screen.minY + 20, width: 320, height: 280)
+        window.setFrame(low, display: false)
+        await Self.settle()
+
+        placement.setQueue(height: 400)
+        placement.showQueue(from: .window)
+        #expect(window.frame.minX == low.minX)
+        #expect(window.frame.minY == screen.minY + MainWindow.margin)
+        #expect(window.contentLayoutRect.height == 400)
     }
 
     /// A queue taller than the screen takes the screen's height, `margin` from its top and

@@ -183,7 +183,8 @@ struct Extraction {
     /// Writes every entry under `root`, recording each one's path in `extracted`, and each
     /// folder entry's mode and times in `folders`, by its path. A file given `quarantine` as it's
     /// written moves from `extracted` to `quarantined`: Finish has only the folders it's in left
-    /// to quarantine.
+    /// to quarantine. After a file `._name`, `name` is in `extracted` again: see
+    /// ``describedFile(by:)``.
     private func copyEntries(
         into root: String,
         quarantine: [UInt8]?,
@@ -243,6 +244,11 @@ struct Extraction {
                             if quarantinedHere {
                                 extracted.remove(relative)
                                 quarantined.insert(relative)
+                            }
+                            if quarantine != nil, type == mode_t(S_IFREG), Self.isAppleDouble(entry),
+                                let described = Self.describedFile(by: relative)
+                            {
+                                extracted.insert(described)
                             }
                         }
                     }
@@ -498,6 +504,34 @@ struct Extraction {
             return .success(false)
         }
         return .success(Self.quarantine(entry, with: quarantine))
+    }
+
+    /// Whether `entry`'s name, the last part of its path, is an AppleDouble file's: `._name`. It's
+    /// read from libarchive's copy of the path, which retains nothing, as each entry's is.
+    private static func isAppleDouble(_ entry: OpaquePointer) -> Bool {
+        guard let path = archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry) else {
+            return false
+        }
+        let name = strrchr(path, Int32(UInt8(ascii: "/"))).map { UnsafePointer($0) + 1 } ?? path
+        return name[0] == CChar(UInt8(ascii: ".")) && name[1] == CChar(UInt8(ascii: "_")) && name[2] != 0
+    }
+
+    /// The file that an AppleDouble file at `path`, `._name`, describes: `name`, in its folder.
+    /// libarchive restores an AppleDouble file onto the file it describes, if one is there, with
+    /// the quarantine it carries, and removes it. So that file, however it's spelled on disk, is
+    /// Finish's to quarantine again.
+    static func describedFile(by path: String) -> String? {
+        let utf8 = path.utf8
+        let start = utf8.lastIndex(of: UInt8(ascii: "/")).map { utf8.index(after: $0) } ?? utf8.startIndex
+        let prefix = "._".utf8
+        guard utf8[start...].starts(with: prefix) else {
+            return nil
+        }
+        let name = utf8.index(start, offsetBy: prefix.count)
+        guard name < utf8.endIndex else {
+            return nil
+        }
+        return String(path[..<start] + path[name...])
     }
 
     /// Gives the regular file libarchive wrote for `entry` `quarantine`, by the entry's path, and

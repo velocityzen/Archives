@@ -452,6 +452,47 @@ struct QuarantineTests {
         #expect(getxattr(carrying, "com.example.carried", nil, 0, 0, XATTR_NOFOLLOW) < 0)
     }
 
+    /// A file gets the archive's quarantine when its AppleDouble metadata comes after it, as
+    /// `ditto -ck` writes it in a zip: libarchive restores the metadata onto the file, with the
+    /// quarantine it carries, and removes the `._` file. So does a file the metadata names
+    /// another way, which a file system that ignores case finds.
+    @Test(arguments: [WriteFormat.zip, .sevenZip], ["notes.txt", "NOTES.txt"])
+    func replacesAQuarantineCarriedAfterTheFile(_ format: WriteFormat, named name: String) async throws {
+        let sandbox = Sandbox()
+        let carried = "0001;5f5e1000;Archive;"
+        // AppleDouble metadata with another quarantine in it, as copyfile packs a file's.
+        let described = sandbox.file("described")
+        let packed = sandbox.file("described.metadata")
+        FileManager.default.createFile(atPath: described.path, contents: Data())
+        Disk.setQuarantine(carried, on: described)
+        try #require(
+            copyfile(described.path, packed.path, nil, copyfile_flags_t(COPYFILE_PACK | COPYFILE_XATTR)) == 0)
+        let archive = sandbox.file("download")
+        try ArchiveWriter.write(
+            [
+                Entry(path: "Folder/\(name)", kind: .file(Array("1".utf8))),
+                Entry(path: "Folder/._notes.txt", kind: .file(Array(try Data(contentsOf: packed)))),
+            ],
+            format: format, to: archive)
+        Disk.setQuarantine(Self.value, on: archive)
+
+        try await TestExtractor.extract(archive, as: format.archiveFormat(), into: sandbox.destination).get()
+
+        #expect(Disk.items(under: sandbox.destination).map(\.path).sorted() == ["Folder", "Folder/\(name)"])
+        #expect(Disk.quarantine(of: "Folder/\(name)", under: sandbox.destination) == Array(Self.value.utf8))
+    }
+
+    /// An AppleDouble file's name, `._name`, names the file it describes, in its folder.
+    @Test(
+        arguments: [
+            ("._notes.txt", "notes.txt"), ("Folder/._notes.txt", "Folder/notes.txt"), ("a/b/.__x", "a/b/_x"),
+            ("Caf\u{E9}/._\u{E9}t\u{E9}", "Caf\u{E9}/\u{E9}t\u{E9}"), ("._", nil), ("Folder/._", nil),
+            ("notes._txt", nil), ("Folder._/notes", nil), ("._Folder/notes", nil), (".notes", nil),
+        ] as [(String, String?)])
+    func namesTheFileAnAppleDoubleFileDescribes(path: String, described: String?) {
+        #expect(Extraction.describedFile(by: path) == described)
+    }
+
     /// A compressed file's output is quarantined as the file is.
     @Test
     func quarantinesACompressedFile() async throws {

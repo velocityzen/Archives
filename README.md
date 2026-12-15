@@ -39,17 +39,17 @@ brew upgrade --cask --greedy archives
 
 Archives extracts these formats:
 
-| Format | Extensions |
-|--------|------------|
-| ZIP | `.zip` |
-| 7-Zip | `.7z` |
-| RAR | `.rar` |
-| TAR | `.tar` |
-| Gzip TAR | `.tar.gz`, `.tgz` |
+| Format    | Extensions                  |
+| --------- | --------------------------- |
+| ZIP       | `.zip`                      |
+| 7-Zip     | `.7z`                       |
+| RAR       | `.rar`                      |
+| TAR       | `.tar`                      |
+| Gzip TAR  | `.tar.gz`, `.tgz`           |
 | Bzip2 TAR | `.tar.bz2`, `.tbz2`, `.tbz` |
-| XZ TAR | `.tar.xz`, `.txz` |
-| Gzip | `.gz` |
-| Bzip2 | `.bz2` |
+| XZ TAR    | `.tar.xz`, `.txz`           |
+| Gzip      | `.gz`                       |
+| Bzip2     | `.bz2`                      |
 
 ## Extracting Archives
 

@@ -18,6 +18,73 @@ If the app cancels the extraction, it tells the helper to stop. If the helper do
 
 The umask is the mask that sets the default permissions of new files in a process. libarchive sets the umask of its process to 0 for a moment, and then sets it back. Because libarchive runs in the helper process, the umask of the app never changes.
 
+## Adding a Format
+
+You can add a format that libarchive reads. You need the extensions of the format and its content type (the uniform type identifier that macOS uses for a file type). Then do these two steps. The first step changes ArchiveKit, and the second step changes the app.
+
+### 1. Add it to `ArchiveFormat`
+
+In `ArchiveKit/Sources/ArchiveKit/ArchiveFormat.swift`, add the format. Then add it to `all`:
+
+```swift
+public static let myFormat = ArchiveFormat(
+    identifier: "myformat",
+    name: "My Format Archive",
+    fileExtensions: ["myf", "myformat"],
+    contentTypes: ["com.example.myformat"],
+    layout: .archive  // .compressedFile for one compressed file, such as .gz
+)
+```
+
+ArchiveKit gives a file the format with the longest extension that matches the end of its name. Thus a `.tar.gz` file is a tar archive compressed with gzip, not a single compressed file.
+
+### 2. Add it to the `Info.plist` of the app
+
+In `Archives/Info.plist`, add an entry for the format to `CFBundleDocumentTypes`:
+
+```xml
+<dict>
+    <key>CFBundleTypeName</key>
+    <string>My Format Archive</string>
+    <key>CFBundleTypeRole</key>
+    <string>Viewer</string>
+    <key>LSHandlerRank</key>
+    <string>Alternate</string>
+    <key>LSItemContentTypes</key>
+    <array>
+        <string>com.example.myformat</string>
+    </array>
+</dict>
+```
+
+If macOS does not define the content type, also add an entry for it to `UTImportedTypeDeclarations`:
+
+```xml
+<dict>
+    <key>UTTypeIdentifier</key>
+    <string>com.example.myformat</string>
+    <key>UTTypeDescription</key>
+    <string>My Format Archive</string>
+    <key>UTTypeConformsTo</key>
+    <array>
+        <string>public.data</string>
+        <string>public.archive</string>
+    </array>
+    <key>UTTypeTagSpecification</key>
+    <dict>
+        <key>public.filename-extension</key>
+        <array>
+            <string>myf</string>
+            <string>myformat</string>
+        </array>
+        <key>public.mime-type</key>
+        <string>application/x-myformat</string>
+    </dict>
+</dict>
+```
+
+The tests of the app make sure that `CFBundleDocumentTypes` lists the content types of the formats in `ArchiveFormat.all`, and no other content types. The tests also make sure that each entry in `UTImportedTypeDeclarations` has the extensions of its format.
+
 ## Tests
 
 To run the tests, run this command in the root folder of the repository:

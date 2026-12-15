@@ -86,74 +86,7 @@ To ask a question or report a problem, use the [support form](https://2dubs.com/
 
 To build Archives, you need macOS 27 and Xcode 27. Open `Archives.xcodeproj` in Xcode. Then build the `Archives` scheme.
 
-ArchiveKit is the Swift package in `ArchiveKit/` that extracts the archives. [ArchiveKit/README.md](ArchiveKit/README.md) tells you how ArchiveKit extracts. It also tells you how to test ArchiveKit and how to measure its performance.
-
-## Adding New File Formats
-
-You can add a format that libarchive reads. You need the extensions of the format and its content type (the uniform type identifier that macOS uses for a file type). Then do these two steps.
-
-### 1. Add it to `ArchiveFormat`
-
-In `ArchiveKit/Sources/ArchiveKit/ArchiveFormat.swift`, add the format. Then add it to `all`:
-
-```swift
-public static let myFormat = ArchiveFormat(
-    identifier: "myformat",
-    name: "My Format Archive",
-    fileExtensions: ["myf", "myformat"],
-    contentTypes: ["com.example.myformat"],
-    layout: .archive  // .compressedFile for one compressed file, such as .gz
-)
-```
-
-ArchiveKit gives a file the format with the longest extension that matches the end of its name. Thus a `.tar.gz` file is a tar archive compressed with gzip, not a single compressed file.
-
-### 2. Update `Info.plist`
-
-In `Archives/Info.plist`, add an entry for the format to `CFBundleDocumentTypes`:
-
-```xml
-<dict>
-    <key>CFBundleTypeName</key>
-    <string>My Format Archive</string>
-    <key>CFBundleTypeRole</key>
-    <string>Viewer</string>
-    <key>LSHandlerRank</key>
-    <string>Alternate</string>
-    <key>LSItemContentTypes</key>
-    <array>
-        <string>com.example.myformat</string>
-    </array>
-</dict>
-```
-
-If macOS does not define the content type, also add an entry for it to `UTImportedTypeDeclarations`:
-
-```xml
-<dict>
-    <key>UTTypeIdentifier</key>
-    <string>com.example.myformat</string>
-    <key>UTTypeDescription</key>
-    <string>My Format Archive</string>
-    <key>UTTypeConformsTo</key>
-    <array>
-        <string>public.data</string>
-        <string>public.archive</string>
-    </array>
-    <key>UTTypeTagSpecification</key>
-    <dict>
-        <key>public.filename-extension</key>
-        <array>
-            <string>myf</string>
-            <string>myformat</string>
-        </array>
-        <key>public.mime-type</key>
-        <string>application/x-myformat</string>
-    </dict>
-</dict>
-```
-
-The tests of the app make sure that `CFBundleDocumentTypes` lists the content types of the formats in `ArchiveFormat.all`, and no other content types. The tests also make sure that each entry in `UTImportedTypeDeclarations` has the extensions of its format.
+ArchiveKit is the Swift package in `ArchiveKit/` that extracts the archives. [ArchiveKit/README.md](ArchiveKit/README.md) tells you how ArchiveKit extracts and how to add a format. It also tells you how to test ArchiveKit and how to measure its performance.
 
 ## License
 

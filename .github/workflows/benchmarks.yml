@@ -24,7 +24,7 @@ jobs:
     name: zizmor
     permissions:
       contents: read
-    uses: velocityzen/actions/.github/workflows/zizmor.yml@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+    uses: velocityzen/actions/.github/workflows/zizmor.yml@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
 
   compare:
     name: Compare benchmarks

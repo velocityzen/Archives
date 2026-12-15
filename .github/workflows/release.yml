@@ -1,10 +1,10 @@
 # A tag vX.Y.Z pushed releases its commit as X.Y.Z, its notes the committed
 # release.md, which the release then removes from main: the app built and
 # signed with the Developer ID, notarized and stapled, in a DMG signed,
-# notarized and stapled too, signed for Sparkle and added to
-# docs/appcast.xml. Run by hand (Actions → Release macOS App → Run
-# workflow), it builds, signs and notarizes the DMG as an artifact to
-# download, and releases nothing.
+# notarized and stapled too, signed for Sparkle and added, with the notes,
+# to docs/appcast.xml, which GitHub Pages serves. Run by hand (Actions →
+# Release macOS App → Run workflow), it builds, signs and notarizes the DMG
+# as an artifact to download, and releases nothing.
 #
 # zizmor, the notes' check, signing, notarizing, the DMG, Sparkle and
 # publishing are velocityzen/actions' steps, pinned to a commit. The
@@ -60,14 +60,14 @@ jobs:
 
       - name: The notes, release.md
         if: github.event_name == 'push'
-        uses: velocityzen/actions/release-notes@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/release-notes@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
 
   # Nothing's built or signed from workflows with a finding.
   zizmor:
     name: zizmor
     permissions:
       contents: read
-    uses: velocityzen/actions/.github/workflows/zizmor.yml@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+    uses: velocityzen/actions/.github/workflows/zizmor.yml@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
 
   build:
     name: Build, sign and notarize
@@ -103,7 +103,7 @@ jobs:
       # Whether each secret is set, never its value: one missing is named
       # before anything's built.
       - name: The signing secrets
-        uses: velocityzen/actions/signing-secrets@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/signing-secrets@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           developer-id-p12: ${{ secrets.DEVELOPER_ID_P12 != '' }}
           developer-id-p12-password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD != '' }}
@@ -115,7 +115,7 @@ jobs:
       # In a keychain of its own, which xcodebuild finds and the job deletes.
       - name: The certificate
         id: keychain
-        uses: velocityzen/actions/macos-keychain@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/macos-keychain@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           p12: ${{ secrets.DEVELOPER_ID_P12 }}
           password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
@@ -161,7 +161,7 @@ jobs:
 
       # NOTARY_KEY is the .p8's text, or the .p8 in base64.
       - name: Notarize and staple the app
-        uses: velocityzen/actions/notarize@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/notarize@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           path: ${{ runner.temp }}/export/Archives.app
           key: ${{ secrets.NOTARY_KEY }}
@@ -170,14 +170,14 @@ jobs:
 
       - name: The DMG
         id: dmg
-        uses: velocityzen/actions/dmg@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/dmg@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           app: ${{ runner.temp }}/export/Archives.app
           background: Assets/background@2x.png
 
       # With the Developer ID alone: the hardened runtime is an app's.
       - name: Sign the DMG
-        uses: velocityzen/actions/codesign@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/codesign@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           paths: ${{ steps.dmg.outputs.path }}
           identity: ${{ steps.keychain.outputs.identity }}
@@ -185,7 +185,7 @@ jobs:
           options: ""
 
       - name: Notarize and staple the DMG
-        uses: velocityzen/actions/notarize@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/notarize@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           path: ${{ steps.dmg.outputs.path }}
           key: ${{ secrets.NOTARY_KEY }}
@@ -202,7 +202,7 @@ jobs:
       # versions and minimum macOS go in its appcast item.
       - name: Sign the update for Sparkle
         id: sparkle
-        uses: velocityzen/actions/sparkle-sign@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/sparkle-sign@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           path: ${{ steps.dmg.outputs.path }}
           private-key: ${{ secrets.SPARKLE_PRIVATE_KEY }}
@@ -233,9 +233,15 @@ jobs:
           name: dmg
           path: ${{ runner.temp }}/dmg
 
+      # The notes for the appcast item, out of the workspace: the release
+      # removes release.md from main, and the checkout of main replaces the
+      # workspace.
+      - name: Keep the notes
+        run: cp release.md "$RUNNER_TEMP/release.md"
+
       # Tagged X.Y.Z on the commit built, as Archives' releases are.
       - name: The release
-        uses: velocityzen/actions/github-release@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/github-release@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           tag: ${{ needs.notes.outputs.version }}
           target: ${{ github.sha }}
@@ -260,7 +266,7 @@ jobs:
           git add "$PROJECT/project.pbxproj"
 
       - name: The appcast, on main
-        uses: velocityzen/actions/sparkle-appcast@a06f4001ffd9dd8850eb302e04a6c1d886bfd519 # v1.2.0
+        uses: velocityzen/actions/sparkle-appcast@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
         with:
           url: https://github.com/${{ github.repository }}/releases/download/${{ needs.notes.outputs.version }}/Archives.dmg
           signature: ${{ needs.build.outputs.signature }}
@@ -268,4 +274,5 @@ jobs:
           version: ${{ needs.build.outputs.version }}
           short-version: ${{ needs.build.outputs.short-version }}
           minimum-system-version: ${{ needs.build.outputs.minimum-system-version }}
+          release-notes: ${{ runner.temp }}/release.md
           message: Version ${{ needs.notes.outputs.version }} in the appcast and the project

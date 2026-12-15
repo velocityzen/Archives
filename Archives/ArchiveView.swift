@@ -4,13 +4,17 @@ import SwiftUI
 struct ArchiveView: View {
     /// The most rows of the queue that show at once: more scroll.
     static let maxVisibleRows = 20
-    /// The least height of the header above the queue's list, which shows what's extracting, or
-    /// that all is done: it grows to fit what it shows.
+    /// The least height of the header above the queue's list, which shows what's extracting,
+    /// that all is done, or, once all is done and some failed, what the empty window says: it
+    /// grows to fit what it shows.
     static let minimumHeaderHeight: CGFloat = 50
     /// The height of the window's title bar, which the view reaches under.
     static let titleBarHeight: CGFloat = 32
     /// The height of the app icon's box above "Drop archives to extract" in the empty window.
     static let glyphHeight: CGFloat = 64
+    /// The height of the app icon's box beside "Drop archives to extract" above the list: a row's
+    /// icon's.
+    static let rowGlyphHeight: CGFloat = 16
 
     var state: ArchivesState
     var updates: Updates
@@ -22,8 +26,7 @@ struct ArchiveView: View {
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var isTargeted = false
     @State private var picker = ArchivePicker()
-    /// The height of the header above the list, measured: none, with archives done and some
-    /// failed, as it shows nothing.
+    /// The height of the header above the list, measured.
     @State private var headerHeight = ArchiveView.minimumHeaderHeight
     /// The height of a row of the list with its divider, measured: they're all as high.
     @State private var rowHeight: CGFloat = 0
@@ -117,6 +120,30 @@ struct ArchiveView: View {
         .accessibilityAction(.default, chooseArchives)
     }
 
+    /// Above the list, once every archive is done and some failed, which stay for their errors
+    /// to be read: what the empty window says, in a row, as a row's icon and name are. A click
+    /// opens the panel to choose archives in, as in the empty window.
+    private var dropMoreView: some View {
+        HStack(spacing: 12) {
+            Image(.appGlyph)
+                .resizable()
+                .scaledToFit()
+                .frame(height: Self.rowGlyphHeight)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("Drop archives to extract")
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: chooseArchives)
+        .allowsWindowActivationEvents()
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, chooseArchives)
+    }
+
     /// Grows the window for the update bar, and then fades the bar in, as an update starts to
     /// show. Fades the bar out, and then shrinks the window back, as none shows. A change while
     /// it does cancels it, and the next goes on from where it is.
@@ -204,6 +231,8 @@ struct ArchiveView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal)
+                } else if state.hasCompleted {
+                    dropMoreView
                 }
             }
             // Above the list, as tall as what it shows, and no less than its minimum, at the left,

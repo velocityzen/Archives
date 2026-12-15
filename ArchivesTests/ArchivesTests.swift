@@ -1630,8 +1630,8 @@ struct QueueHeightTests {
         #expect(await Self.queueHeight(listing: 40) == header + 20 * row)
     }
 
-    /// The header above the list is its minimum height while what it shows fits, grows to fit
-    /// what doesn't, and takes no room while it shows nothing.
+    /// The header above the list is its minimum height while what it shows fits, and grows to
+    /// fit what doesn't.
     @Test
     func fitsTheHeaderToWhatItShows() async {
         let row = await Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
@@ -1639,22 +1639,22 @@ struct QueueHeightTests {
         #expect(await Self.queueHeight(Self.done(3)) == ArchiveView.minimumHeaderHeight + 3 * row)
         // What's extracting, its progress, and how many more are extracting and waiting.
         #expect(await Self.queueHeight(listing: 3) - 3 * row > ArchiveView.minimumHeaderHeight)
-        // Archives done, and some failed.
+        // Archives done, and some failed: what the empty window says.
         let failed = [ArchiveItem(url: URL(fileURLWithPath: "/tmp/bad.zip"), status: .error("Corrupted"))]
-        #expect(await Self.queueHeight(Self.done(2) + failed) == 3 * row)
+        #expect(await Self.queueHeight(Self.done(2) + failed) == ArchiveView.minimumHeaderHeight + 3 * row)
     }
 
-    /// As the last archive extracting fails, the others done, the header shows nothing, and
-    /// takes no room.
+    /// As the last archive extracting fails, the others done, the header shows what the empty
+    /// window says, above the list, which stays.
     @Test
-    func dropsTheHeaderAsItEmpties() async {
+    func showsTheDropMessageAsTheLastFails() async {
         let row = await Self.queueHeight(listing: 4) - Self.queueHeight(listing: 3)
         let current = ArchiveItem(url: URL(fileURLWithPath: "/tmp/current.zip"), status: .extracting, progress: 0.5)
         let height = await Self.queueHeight([current] + Self.done(2)) { state in
             #expect(state.items[0].id == current.id)
             state.items[0].status = .error("Corrupted")
         }
-        #expect(height == 3 * row)
+        #expect(height == ArchiveView.minimumHeaderHeight + 3 * row)
     }
 
     static func done(_ count: Int) -> [ArchiveItem] {

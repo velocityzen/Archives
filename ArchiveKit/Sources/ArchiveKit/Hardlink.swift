@@ -7,8 +7,8 @@ import Darwin
 ///
 /// - The target's folders are entered, never made, and not through a symlink. The target may
 ///   be a symlink: the link is to the symlink itself, as linkat makes it.
-/// - The link's missing folders are made. A symlink in their way fails the link; anything else
-///   that isn't a folder is replaced by one, as libarchive replaces it.
+/// - The link's missing folders are made. Anything in their way that isn't a folder fails the
+///   link, as it fails libarchive's own entries with ArchiveKit's options, and tar.
 /// - What's at the link's own path is replaced, a folder only when it's empty, unless it's the
 ///   target already: a link to itself is left as it is.
 /// - A link that carries data, as pax allows, writes it into the linked file, which then gets
@@ -149,23 +149,18 @@ final class Hardlink {
         return .success(Folder(descriptor: folder, opened: opened))
     }
 
-    /// Makes the folder `name` in `folder`, which opening failed with `code`, replacing anything
-    /// in its way that isn't a folder or a symlink, and opens it.
+    /// Makes the folder `name` in `folder`, which opening failed with `code`, and opens it, when
+    /// nothing is there. A symlink there fails, as it isn't followed, and so does anything else
+    /// with `code`: a folder that can't be entered, or a file, which isn't a folder.
     private func makeFolder(_ name: [CChar], in folder: Int32, failedWith code: Int32, for path: String)
         -> Result<Int32, ArchiveError>
     {
         var status = stat()
         if fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0 {
-            switch status.st_mode & S_IFMT {
-                case S_IFLNK:
-                    return .failure(.unwritable(path: path, message: "Cannot extract through a symlink."))
-                case S_IFDIR:
-                    return .failure(.unwritable(path: path, errno: code))
-                default:
-                    guard unlinkat(folder, name, 0) == 0 else {
-                        return .failure(.unwritable(path: path, errno: errno))
-                    }
+            guard status.st_mode & S_IFMT != S_IFLNK else {
+                return .failure(.unwritable(path: path, message: "Cannot extract through a symlink."))
             }
+            return .failure(.unwritable(path: path, errno: code))
         } else if errno != ENOENT {
             return .failure(.unwritable(path: path, errno: errno))
         }

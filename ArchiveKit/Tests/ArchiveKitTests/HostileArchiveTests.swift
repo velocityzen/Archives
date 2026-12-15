@@ -794,24 +794,22 @@ struct HardlinkTests {
     }
 
     /// What's at a hard link's path is replaced: a file, a symlink out of the destination,
-    /// which nothing is written through, or an empty folder. So is a file where one of its
-    /// folders goes, as libarchive replaces it.
+    /// which nothing is written through, or an empty folder. A file where one of its folders
+    /// goes isn't: see failsAnEntryUnderAFile.
     @Test(arguments: [
         Entry(path: "b", kind: .file(Array("b".utf8))),
         Entry(path: "b", kind: .symlink("../../../../../outside/canary")),
         Entry(path: "b", kind: .directory),
-        Entry(path: "f", kind: .file(Array("f".utf8))),
     ])
     func replacesWhatIsInTheWay(_ inTheWay: Entry) async throws {
         let sandbox = Sandbox()
-        let link = inTheWay.path == "f" ? "f/b" : "b"
 
         let result = try await extract(
-            [Entry(path: "a", kind: .file(Array("a".utf8))), inTheWay, Entry(path: link, kind: .hardlink("a"))],
+            [Entry(path: "a", kind: .file(Array("a".utf8))), inTheWay, Entry(path: "b", kind: .hardlink("a"))],
             in: sandbox)
 
         #expect(result.failure == nil)
-        expectLinked(link, "a", under: sandbox)
+        expectLinked("b", "a", under: sandbox)
     }
 
     /// A folder with something in it, at a hard link's path, stays, and the link fails.
@@ -870,6 +868,25 @@ struct HardlinkTests {
             Disk.items(under: sandbox.destination) == [
                 Item(path: "a", kind: .file(contents: Array("a".utf8), executable: false))
             ])
+    }
+
+    /// An entry under a file fails, a hard link as a file, a folder or a symlink does, as tar
+    /// fails it: "Not a directory". The file isn't replaced by a folder, and stays as it is.
+    @Test(arguments: [Entry.Kind.hardlink("a"), .file(Array("c".utf8)), .directory, .symlink("a")])
+    func failsAnEntryUnderAFile(_ kind: Entry.Kind) async throws {
+        let sandbox = Sandbox()
+
+        let result = try await extract(
+            [
+                Entry(path: "a", kind: .file(Array("a".utf8))),
+                Entry(path: "b", kind: .file(Array("b".utf8))),
+                Entry(path: "b/c", kind: kind),
+            ], in: sandbox)
+
+        #expect(result.failure?.kind == "unwritable", "\(result)")
+        #expect(
+            Disk.items(under: sandbox.destination).contains(
+                Item(path: "b", kind: .file(contents: Array("b".utf8), executable: false))))
     }
 
     /// A hard link to a file reached through a symlink out of the destination, or at a path

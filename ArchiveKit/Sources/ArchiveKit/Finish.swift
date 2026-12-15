@@ -110,9 +110,9 @@ struct Folder: Sendable {
 /// owner can't enter, gets them while it's finished, and then its mode, or its entry's.
 ///
 /// An item is quarantined through a descriptor of it: openat, fsetxattr and close. Most files
-/// aren't Finish's to quarantine: libarchive gave them the quarantine while it had them open,
-/// see ``Extraction``. Those are in `quarantinedFiles`, and only the folders they're in are
-/// Finish's.
+/// aren't Finish's to quarantine: Extraction gave them the quarantine as libarchive finished
+/// them, see ``Extraction``. Those are in `quarantinedFiles`, and only the folders they're in
+/// are Finish's.
 ///
 /// `onProgress` is called before each item is finished, as Extraction calls it between entries,
 /// so a helper that's finishing many items still tells the app it's alive.

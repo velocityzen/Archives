@@ -181,9 +181,9 @@ struct Extraction {
     }
 
     /// Writes every entry under `root`, recording each one's path in `extracted`, and each
-    /// folder entry's mode and times in `folders`, by its path. A file that libarchive gave
-    /// `quarantine` moves from `extracted` to `quarantined`: Finish has only the folders it's in
-    /// left to quarantine.
+    /// folder entry's mode and times in `folders`, by its path. A file given `quarantine` as it's
+    /// written moves from `extracted` to `quarantined`: Finish has only the folders it's in left
+    /// to quarantine.
     private func copyEntries(
         into root: String,
         quarantine: [UInt8]?,
@@ -439,12 +439,13 @@ struct Extraction {
 
     /// Writes the entry with libarchive, and returns whether it gave the entry `quarantine`.
     ///
-    /// libarchive sets an entry's extended attributes while it has the file open, in the one
-    /// call fsetxattr makes, where Finish would open the file again. A file gets only the
-    /// quarantine, never what the archive carries. A file with Mac metadata doesn't get it
-    /// here: libarchive restores the metadata after the attributes, and an archive's metadata
-    /// can carry a quarantine of its own, which only Finish, coming after, replaces. Neither
-    /// does a file libarchive warns about: the warning may be the quarantine's failing.
+    /// The extended attributes the archive carries aren't restored. A file gets `quarantine` once
+    /// libarchive has finished it, by the path libarchive wrote it at, not through a symlink: one
+    /// setxattr, where Finish would open the file, set it and close the file. libarchive sets no
+    /// quarantine itself: the one in macOS 27.3 drops an entry's com.apple.quarantine, and tells
+    /// it wrote the entry. Mac metadata is restored by then, so a quarantine it carries is
+    /// replaced. A file libarchive warns about, or that setxattr fails on, such as a file its
+    /// owner can't write or one past PATH_MAX, is left to Finish.
     private func write(
         _ entry: OpaquePointer,
         from reader: OpaquePointer,
@@ -454,15 +455,6 @@ struct Extraction {
         hasData: inout Bool
     ) -> Result<Bool, ArchiveError> {
         archive_entry_xattr_clear(entry)
-        var metadataSize = 0
-        let quarantining =
-            quarantine != nil && archive_entry_filetype(entry) == mode_t(S_IFREG)
-            && (archive_entry_mac_metadata(entry, &metadataSize) == nil || metadataSize == 0)
-        if quarantining, let quarantine {
-            quarantine.withUnsafeBytes { value in
-                archive_entry_xattr_add_entry(entry, Quarantine.attribute, value.baseAddress, value.count)
-            }
-        }
 
         guard LibArchive.writeHeader(writer, entry) >= ARCHIVE_WARN else {
             return .failure(LibArchive.writeFailure(writer, path: path))
@@ -502,7 +494,21 @@ struct Extraction {
         if let gzip, case .failure(let failure) = gzip.check(source, read: archive_filter_bytes(reader, -1)) {
             return .failure(failure)
         }
-        return .success(quarantining && finished == ARCHIVE_OK)
+        guard finished == ARCHIVE_OK, let quarantine else {
+            return .success(false)
+        }
+        return .success(Self.quarantine(entry, with: quarantine))
+    }
+
+    /// Gives the regular file libarchive wrote for `entry` `quarantine`, by the entry's path, and
+    /// returns whether it did. A symlink at the path isn't followed, and gets nothing.
+    private static func quarantine(_ entry: OpaquePointer, with quarantine: [UInt8]) -> Bool {
+        guard archive_entry_filetype(entry) == mode_t(S_IFREG),
+            let path = archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry)
+        else {
+            return false
+        }
+        return setxattr(path, Quarantine.attribute, quarantine, quarantine.count, 0, XATTR_NOFOLLOW) == 0
     }
 }
 

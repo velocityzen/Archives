@@ -14,9 +14,14 @@ import SwiftUI
 /// then takes the size it was last left at empty, or its first, its top left where it is. Only
 /// where the user moves it is remembered, not where it's placed.
 ///
-/// As an update shows, the window grows at its bottom for the bar it shows in, animated, its top
-/// where it is, and it shrinks back as the update goes. Where it's left is remembered without the
-/// bar, and it opens with room for the bar while one shows.
+/// As an update shows, the window grows at its bottom for the bar it shows in, its top where it
+/// is, and it shrinks back as the update goes. Where it's left is remembered without the bar, and
+/// it opens with room for the bar while one shows.
+///
+/// Each change here to the frame of a window that shows is animated, in `UpdateBar.duration`:
+/// for the update bar, as archives are queued, as the queue grows and shrinks, and as it empties.
+/// A user who asked for less motion gets each at once, and so does a window that doesn't show
+/// yet, as it opens.
 final class MainWindow {
     /// The size the empty window first opens at, centered.
     static let emptySize = CGSize(width: 250, height: 250)
@@ -30,7 +35,7 @@ final class MainWindow {
     static let frameKey = "emptyWindowFrame"
 
     private let store: UserDefaults
-    /// Whether the user asked for less motion: the window then changes for the update bar at once.
+    /// Whether the user asked for less motion: the window then changes at once.
     private let reducesMotion: () -> Bool
     private weak var window: NSWindow?
     private var observers: [NSObjectProtocol] = []
@@ -72,8 +77,9 @@ final class MainWindow {
         // Where it's left is kept here, which a frame kept for it by name would replace.
         window.setFrameAutosaveName("")
         openingFrame = nil
-        if !isEmpty {
-            showQueue(from: .elsewhere)
+        if !isEmpty, let frame = queueFrame(from: .elsewhere) {
+            // As it opens, at once.
+            place(frame)
         } else if let saved = savedFrame {
             let frame = withUpdateBar(saved)
             place(Self.fitted(frame, onto: NSScreen.screens.map(\.visibleFrame), minimum: minimumFrame(of: window)))
@@ -87,31 +93,40 @@ final class MainWindow {
     }
 
     /// Makes the window as wide as its minimum and as tall as the queue, as archives are queued
-    /// from `source`. From elsewhere, such as Finder, it goes to the top right of the active
-    /// screen. From the window, its top left stays where it is, unless its bottom would then be
-    /// below its screen's, `margin` from it: it's moved up to there.
-    func showQueue(from source: ArchiveItem.Source) {
+    /// from `source`, animated, and returns once it is. From elsewhere, such as Finder, it goes
+    /// to the top right of the active screen. From the window, its top left stays where it is,
+    /// unless its bottom would then be below its screen's, `margin` from it: it's moved up to
+    /// there.
+    func showQueue(from source: ArchiveItem.Source) async {
         isEmpty = false
-        guard let window else { return }
+        guard let frame = queueFrame(from: source) else { return }
+        await resize(to: frame)
+    }
+
+    /// The window's frame as archives are queued from `source`: see `showQueue(from:)`.
+    private func queueFrame(from source: ArchiveItem.Source) -> CGRect? {
+        guard let window else { return nil }
         let width = minimumFrame(of: window).width
         switch source {
             case .elsewhere:
-                guard let screen = (Self.activeScreen ?? window.screen ?? NSScreen.main)?.visibleFrame else { return }
+                guard let screen = (Self.activeScreen ?? window.screen ?? NSScreen.main)?.visibleFrame else {
+                    return nil
+                }
                 let size = CGSize(width: width, height: queueFrameHeight(of: window, on: screen))
-                place(Self.topRight(of: screen, size: size, margin: Self.margin))
+                return Self.topRight(of: screen, size: size, margin: Self.margin)
             case .window:
-                guard let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+                guard let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return nil }
                 // From where an animation that runs takes it, not where it's on the way.
                 let frame = queueFrame(of: window, at: resizeTarget ?? window.frame, on: screen)
-                place(CGRect(x: frame.minX, y: frame.minY, width: width, height: frame.height))
+                return CGRect(x: frame.minX, y: frame.minY, width: width, height: frame.height)
         }
     }
 
-    /// Makes the window as it is empty, as the queue empties: the size it was last left at empty,
-    /// or the one it first opens at, with room for the update bar while one shows, its top left
-    /// where it is, moved onto its screen wherever it's off it. Where it's left is remembered
-    /// again.
-    func showEmpty() {
+    /// Makes the window as it is empty, as the queue empties, animated, and returns once it is:
+    /// the size it was last left at empty, or the one it first opens at, with room for the update
+    /// bar while one shows, its top left where it is, moved onto its screen wherever it's off it.
+    /// Where it's left is remembered again.
+    func showEmpty() async {
         guard !isEmpty, let window else { return }
         isEmpty = true
         // From where an animation that runs takes it, not where it's on the way.
@@ -121,16 +136,21 @@ final class MainWindow {
         let frame = withUpdateBar(
             CGRect(x: top.minX, y: top.maxY - size.height, width: size.width, height: size.height))
         let screens = [(window.screen ?? NSScreen.main)?.visibleFrame].compactMap { $0 }
-        place(Self.fitted(frame, onto: screens, minimum: minimumFrame(of: window)))
+        await resize(to: Self.fitted(frame, onto: screens, minimum: minimumFrame(of: window)))
     }
 
     /// Takes the height the queue takes below the title bar, `height`, as it changes: as archives
-    /// extract, the window grows or shrinks to it.
-    func setQueue(height: CGFloat) {
+    /// extract, the window grows or shrinks to it, its top where it is, unless its bottom would
+    /// then be below its screen's, `margin` from it: it's moved up to there. It's animated, and
+    /// this returns once it is.
+    func setQueue(height: CGFloat) async {
         queueHeight = max(height, Self.minimumSize.height)
-        if !isEmpty {
-            fitQueue()
-        }
+        guard !isEmpty, let window, let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        // From where an animation that runs takes it, not where it's on the way.
+        let current = resizeTarget ?? window.frame
+        let frame = queueFrame(of: window, at: current, on: screen)
+        guard frame != current else { return }
+        await resize(to: frame)
     }
 
     /// Makes room for the bar an update shows in, `height` high, or none, below the content: the
@@ -145,7 +165,7 @@ final class MainWindow {
         // Where an animation that runs takes it, not where it's on the way.
         let frame = resizeTarget ?? window.frame
         guard isEmpty else {
-            await resize(to: queueFrame(of: window, at: window.frame, on: screen))
+            await resize(to: queueFrame(of: window, at: frame, on: screen))
             return
         }
         let grown = max(frame.height + change, minimumFrame(of: window).height)
@@ -213,15 +233,6 @@ final class MainWindow {
         return Self.capped(
             queueHeight + updateBarHeight + titleBar, minimum: minimumFrame(of: window).height, to: screen,
             margin: Self.margin)
-    }
-
-    /// Makes the window as tall as the queue, its top where it is, unless its bottom would then
-    /// be below its screen's, `margin` from it: it's moved up to there.
-    private func fitQueue() {
-        guard let window, let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
-        let frame = queueFrame(of: window, at: window.frame, on: screen)
-        guard frame != window.frame else { return }
-        place(frame)
     }
 
     /// The window's frame at `frame` made as tall as the queue, its top where it is, unless its

@@ -1033,7 +1033,7 @@ struct MainWindowTests {
         await Self.settle()
         #expect(Self.saved(store) == left)
 
-        placement.showQueue(from: .elsewhere)
+        await placement.showQueue(from: .elsewhere)
         #expect(window.frame == Self.topRight(of: window))
         // Where it's moved with archives queued isn't remembered.
         window.setFrame(CGRect(x: 200, y: 200, width: 300, height: 300), display: false)
@@ -1088,7 +1088,7 @@ struct MainWindowTests {
         let placement = MainWindow(store: store)
         placement.attach(window, isEmpty: true)
         // An archive opened from Finder, before the window shows.
-        placement.showQueue(from: .elsewhere)
+        await placement.showQueue(from: .elsewhere)
         window.setFrame(CGRect(x: 10, y: 10, width: 260, height: 260), display: false)
         await Self.settle()
         #expect(window.frame == Self.topRight(of: window))
@@ -1115,7 +1115,7 @@ struct MainWindowTests {
 
         // Placed for archives queued while the bar shows, at the minimum with room for it.
         await placement.setUpdateBar(height: UpdateBar.height)
-        placement.showQueue(from: .elsewhere)
+        await placement.showQueue(from: .elsewhere)
         #expect(window.frame.height == queued.height + UpdateBar.height)
         #expect(Self.saved(store) == nil)
     }
@@ -1192,6 +1192,76 @@ struct MainWindowTests {
         #expect((heights.values.count > 1) == !reduces, "heights: \(heights.values)")
     }
 
+    /// A change of the window's frame besides the update bar's.
+    enum Change: CaseIterable, Sendable {
+        case queueFromElsewhere, queueFromTheWindow, queueHeight, empty
+    }
+
+    /// The window's frame changes as archives are queued, as the queue grows and as it empties
+    /// as it does for the update bar: animated, or at once for a user who asked for less motion.
+    /// On the way, it isn't where it goes yet.
+    @Test(arguments: Change.allCases, [false, true])
+    func animatesEveryChangeUnlessMotionIsReduced(_ change: Change, reduces: Bool) async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { reduces })
+        placement.attach(window, isEmpty: true)
+        window.setFrame(CGRect(x: 120, y: 300, width: 320, height: 280), display: false)
+        await Self.settle()
+        if change == .queueHeight || change == .empty {
+            await placement.showQueue(from: .window)
+        }
+        let before = window.frame
+
+        let changing = Task {
+            switch change {
+                case .queueFromElsewhere: await placement.showQueue(from: .elsewhere)
+                case .queueFromTheWindow: await placement.showQueue(from: .window)
+                case .queueHeight: await placement.setQueue(height: 300)
+                case .empty: await placement.showEmpty()
+            }
+        }
+        try? await Task.sleep(for: .seconds(UpdateBar.duration / 4))
+        let onTheWay = window.frame
+        await changing.value
+        #expect(window.frame != before)
+        #expect((onTheWay == window.frame) == reduces, "\(before) → \(onTheWay) → \(window.frame)")
+    }
+
+    /// What's told while the window is on its way.
+    enum Told: CaseIterable, Sendable {
+        case queueHeight, updateBar
+    }
+
+    /// The queue's height, or an update's bar, told as the window goes to the top right, as the
+    /// app tells the height once archives are queued, fits the window there, not where it is on
+    /// the way.
+    @Test(arguments: Told.allCases)
+    func fitsTheWindowWhereItGoes(_ told: Told) async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { false })
+        placement.attach(window, isEmpty: true)
+        window.setFrame(CGRect(x: 120, y: 300, width: 320, height: 280), display: false)
+        await Self.settle()
+
+        let queueing = Task { await placement.showQueue(from: .elsewhere) }
+        try? await Task.sleep(for: .seconds(UpdateBar.duration / 4))
+        switch told {
+            case .queueHeight: await placement.setQueue(height: 300)
+            case .updateBar: await placement.setUpdateBar(height: UpdateBar.height)
+        }
+        await queueing.value
+        let corner = Self.topRight(of: window)
+        #expect(window.frame.maxX == corner.maxX)
+        #expect(window.frame.maxY == corner.maxY)
+        #expect(
+            window.contentLayoutRect.height
+                == (told == .queueHeight ? 300 : MainWindow.minimumSize.height + UpdateBar.height))
+    }
+
     /// An update that goes as the window grows for it shrinks the window back to where it was,
     /// not by the bar from where it's on the way.
     @Test
@@ -1230,7 +1300,7 @@ struct MainWindowTests {
 
         let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
         try? await Task.sleep(for: .milliseconds(50))
-        placement.showQueue(from: source)
+        await placement.showQueue(from: source)
         await growing.value
         // Past where the animation would end.
         try? await Task.sleep(for: .seconds(UpdateBar.duration))
@@ -1258,7 +1328,7 @@ struct MainWindowTests {
 
         let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
         try? await Task.sleep(for: .milliseconds(50))
-        placement.showQueue(from: .window)
+        await placement.showQueue(from: .window)
         await growing.value
         // Past where the animation would end.
         try? await Task.sleep(for: .seconds(UpdateBar.duration))
@@ -1279,7 +1349,7 @@ struct MainWindowTests {
         placement.attach(window, isEmpty: false)
         let queued = window.frame
 
-        placement.setQueue(height: 300)
+        await placement.setQueue(height: 300)
         #expect(window.contentLayoutRect.height == 300)
         #expect(window.frame.maxY == queued.maxY)
         #expect(window.frame.width == queued.width)
@@ -1289,7 +1359,7 @@ struct MainWindowTests {
         #expect(window.frame.maxY == queued.maxY)
 
         await placement.setUpdateBar(height: 0)
-        placement.setQueue(height: 50)
+        await placement.setQueue(height: 50)
         #expect(window.frame == queued)
         #expect(Self.saved(store) == nil)
     }
@@ -1307,10 +1377,10 @@ struct MainWindowTests {
         await Self.settle()
 
         // Empty, the window stays where its user left it.
-        placement.setQueue(height: 300)
+        await placement.setQueue(height: 300)
         #expect(window.frame == left)
 
-        placement.showQueue(from: .elsewhere)
+        await placement.showQueue(from: .elsewhere)
         let corner = Self.topRight(of: window)
         #expect(window.contentLayoutRect.height == 300)
         #expect(window.frame.maxX == corner.maxX)
@@ -1333,8 +1403,8 @@ struct MainWindowTests {
         window.setFrame(left, display: false)
         await Self.settle()
 
-        placement.setQueue(height: 150)
-        placement.showQueue(from: .window)
+        await placement.setQueue(height: 150)
+        await placement.showQueue(from: .window)
         #expect(window.frame.minX == left.minX)
         #expect(window.frame.maxY == left.maxY)
         #expect(window.frame.width == Self.minimumFrame(of: window).width)
@@ -1344,10 +1414,10 @@ struct MainWindowTests {
         let moved = window.frame.offsetBy(dx: 200, dy: -100)
         window.setFrame(moved, display: false)
         await Self.settle()
-        placement.showQueue(from: .window)
+        await placement.showQueue(from: .window)
         #expect(window.frame == moved)
 
-        placement.showQueue(from: .elsewhere)
+        await placement.showQueue(from: .elsewhere)
         let corner = Self.topRight(of: window)
         #expect(window.frame.maxX == corner.maxX)
         #expect(window.frame.maxY == corner.maxY)
@@ -1368,8 +1438,8 @@ struct MainWindowTests {
         window.setFrame(low, display: false)
         await Self.settle()
 
-        placement.setQueue(height: 400)
-        placement.showQueue(from: .window)
+        await placement.setQueue(height: 400)
+        await placement.showQueue(from: .window)
         #expect(window.frame.minX == low.minX)
         #expect(window.frame.minY == screen.minY + MainWindow.margin)
         #expect(window.contentLayoutRect.height == 400)
@@ -1388,12 +1458,12 @@ struct MainWindowTests {
         let left = CGRect(x: screen.minX + 120, y: screen.minY + 300, width: 320, height: 280)
         window.setFrame(left, display: false)
         await Self.settle()
-        placement.showQueue(from: .window)
+        await placement.showQueue(from: .window)
         let moved = window.frame.offsetBy(dx: 200, dy: -100)
         window.setFrame(moved, display: false)
         await Self.settle()
 
-        placement.showEmpty()
+        await placement.showEmpty()
         #expect(
             window.frame == CGRect(x: moved.minX, y: moved.maxY - left.height, width: left.width, height: left.height))
         #expect(Self.saved(store) == left)
@@ -1416,7 +1486,7 @@ struct MainWindowTests {
         await placement.setUpdateBar(height: UpdateBar.height)
         let queued = window.frame
 
-        placement.showEmpty()
+        await placement.showEmpty()
         let first = window.frameRect(forContentRect: CGRect(origin: .zero, size: MainWindow.emptySize)).size
         #expect(
             window.frame
@@ -1439,12 +1509,12 @@ struct MainWindowTests {
         let left = CGRect(x: screen.minX + 120, y: screen.minY + MainWindow.margin, width: 320, height: 140)
         window.setFrame(left, display: false)
         await Self.settle()
-        placement.showQueue(from: .window)
+        await placement.showQueue(from: .window)
         let queued = window.frame
 
         let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
         try? await Task.sleep(for: .milliseconds(50))
-        placement.showEmpty()
+        await placement.showEmpty()
         await growing.value
         // Past where the animation would end.
         try? await Task.sleep(for: .seconds(UpdateBar.duration))
@@ -1461,14 +1531,14 @@ struct MainWindowTests {
     /// A queue taller than the screen takes the screen's height, `margin` from its top and
     /// bottom, and the list scrolls.
     @Test
-    func fitsTheWindowToTheQueueNoTallerThanItsScreen() {
+    func fitsTheWindowToTheQueueNoTallerThanItsScreen() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
         let placement = MainWindow(store: store)
         placement.attach(window, isEmpty: false)
 
-        placement.setQueue(height: 10_000)
+        await placement.setQueue(height: 10_000)
         let screen = (window.screen ?? NSScreen.main!).visibleFrame
         #expect(window.frame.height == screen.height - 2 * MainWindow.margin)
         #expect(window.frame.minY == screen.minY + MainWindow.margin)

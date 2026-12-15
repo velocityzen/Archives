@@ -21,21 +21,23 @@ struct ArchivesApp: App {
     var body: some Scene {
         Window("Archives", id: "main") {
             ArchiveView(
-                state: state, updates: updates, onQueueHeight: { mainWindow.setQueue(height: $0) },
+                state: state, updates: updates,
+                onQueueHeight: { height in Task { await mainWindow.setQueue(height: height) } },
                 onUpdateBar: { await mainWindow.setUpdateBar(height: $0) }
             )
             .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
             .onChange(of: state.items.map(\.id)) { old, new in
                 // Emptied once every archive is extracted, as the app stays open.
                 guard !new.isEmpty else {
-                    mainWindow.showEmpty()
+                    Task { await mainWindow.showEmpty() }
                     return
                 }
                 // Archives queued: from Finder, the window goes out of the way of what's on the
                 // screen; dropped on it or chosen in its panel, it stays where it is.
                 let queued = state.items.filter { !old.contains($0.id) }
                 guard !queued.isEmpty else { return }
-                mainWindow.showQueue(from: queued.contains { $0.source == .elsewhere } ? .elsewhere : .window)
+                let source: ArchiveItem.Source = queued.contains { $0.source == .elsewhere } ? .elsewhere : .window
+                Task { await mainWindow.showQueue(from: source) }
             }
             .onChange(of: updates.state != .idle, initial: true) { _, isShown in
                 // The app stays open while an update shows.

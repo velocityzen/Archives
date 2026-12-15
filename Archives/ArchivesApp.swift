@@ -1,3 +1,4 @@
+import SparkleUI
 import SwiftUI
 
 /// Run by Main, unless the app was started to extract.
@@ -5,7 +6,8 @@ struct ArchivesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var state = ArchivesState()
     @State private var mainWindow = MainWindow()
-    /// Sparkle's updater, made and started once, as the app is.
+    /// Sparkle's updater, made and started once, as the app is. An update shows in a pill at the
+    /// bottom of the main window, which opens its release notes.
     private let updates: Updates
 
     init() {
@@ -13,30 +15,32 @@ struct ArchivesApp: App {
         UserDefaults.standard.removeObject(forKey: "detectedCLITools")
         UserDefaults.standard.removeObject(forKey: "hasScannedCLITools")
 
-        updates = Updates()
+        updates = Updates(presentation: .window)
     }
 
     var body: some Scene {
         Window("Archives", id: "main") {
-            ArchiveView(state: state, updates: updates, onQueueHeight: { mainWindow.setQueue(height: $0) })
-                .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
-                .onChange(of: state.items.map(\.id)) { old, new in
-                    // An archive queued, by a drop or from Finder.
-                    if new.contains(where: { !old.contains($0) }) {
-                        mainWindow.showQueue()
-                    }
+            ArchiveView(
+                state: state, updates: updates, onQueueHeight: { mainWindow.setQueue(height: $0) },
+                onUpdateBar: { await mainWindow.setUpdateBar(height: $0) }
+            )
+            .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
+            .onChange(of: state.items.map(\.id)) { old, new in
+                // An archive queued, by a drop or from Finder.
+                if new.contains(where: { !old.contains($0) }) {
+                    mainWindow.showQueue()
                 }
-                .onChange(of: updates.offer != nil, initial: true) { _, isOffered in
-                    // The app stays open while an update is offered, and the window makes room for it.
-                    state.isUpdateOffered = isOffered
-                    mainWindow.setUpdateBar(height: isOffered ? UpdateBar.height : 0)
-                }
-                .onAppear {
-                    appDelegate.state = state
-                }
-                .onOpenURL { url in
-                    state.enqueue(url)
-                }
+            }
+            .onChange(of: updates.state != .idle, initial: true) { _, isShown in
+                // The app stays open while an update shows.
+                state.isUpdateShown = isShown
+            }
+            .onAppear {
+                appDelegate.state = state
+            }
+            .onOpenURL { url in
+                state.enqueue(url)
+            }
         }
         // The content's minimum, and no maximum: MainWindow sizes it, not SwiftUI, as its content
         // changes.
@@ -51,7 +55,7 @@ struct ArchivesApp: App {
                 Button("About Archives", action: AboutPanel.show)
             }
             CommandGroup(after: .appInfo) {
-                CheckForUpdatesView(updates: updates)
+                CheckForUpdatesButton(updates: updates)
             }
             // In place of "Archives Help", which has no help book to show.
             CommandGroup(replacing: .help) {

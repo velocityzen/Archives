@@ -10,6 +10,7 @@
 		270B111E2EFF25EF0074B743 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 270B111D2EFF25EF0074B743 /* Sparkle */; };
 		270FDB352EF70529002E835A /* FP in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDA902EF70400002E835A /* FP */; };
 		270FDB362F1A0001002E835A /* ArchiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 270FDB382F1A0001002E835A /* ArchiveKit */; };
+		27C0FFEE2F2A000100A0B0C0 /* SparkleUI in Frameworks */ = {isa = PBXBuildFile; productRef = 27C0FFEE2F2A000200A0B0C0 /* SparkleUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -74,6 +75,7 @@
 				270B111E2EFF25EF0074B743 /* Sparkle in Frameworks */,
 				270FDB352EF70529002E835A /* FP in Frameworks */,
 				270FDB362F1A0001002E835A /* ArchiveKit in Frameworks */,
+				27C0FFEE2F2A000100A0B0C0 /* SparkleUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -137,6 +139,7 @@
 				270FDB382F1A0001002E835A /* ArchiveKit */,
 				270FDA902EF70400002E835A /* FP */,
 				270B111D2EFF25EF0074B743 /* Sparkle */,
+				27C0FFEE2F2A000200A0B0C0 /* SparkleUI */,
 			);
 			productName = Archives;
 			productReference = 270FDA632EF70203002E835A /* Archives.app */;
@@ -224,6 +227,7 @@
 				270FDB372F1A0001002E835A /* XCLocalSwiftPackageReference "ArchiveKit" */,
 				270FDA8F2EF70400002E835A /* XCRemoteSwiftPackageReference "fp-swift" */,
 				270B111C2EFF25EF0074B743 /* XCRemoteSwiftPackageReference "Sparkle" */,
+				27C0FFEE2F2A000300A0B0C0 /* XCRemoteSwiftPackageReference "SparkleUI" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 270FDA642EF70203002E835A /* Products */;
@@ -638,6 +642,14 @@
 				minimumVersion = 4.9.0;
 			};
 		};
+		27C0FFEE2F2A000300A0B0C0 /* XCRemoteSwiftPackageReference "SparkleUI" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/velocityzen/SparkleUI";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 0.2.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -655,6 +667,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 270FDB372F1A0001002E835A /* XCLocalSwiftPackageReference "ArchiveKit" */;
 			productName = ArchiveKit;
+		};
+		27C0FFEE2F2A000200A0B0C0 /* SparkleUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 27C0FFEE2F2A000300A0B0C0 /* XCRemoteSwiftPackageReference "SparkleUI" */;
+			productName = SparkleUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

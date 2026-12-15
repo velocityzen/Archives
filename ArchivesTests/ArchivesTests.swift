@@ -1,6 +1,6 @@
 import ArchiveKit
 import Foundation
-import Sparkle
+import SparkleUI
 import Synchronization
 import SwiftUI
 import Testing
@@ -762,12 +762,12 @@ struct QueueTests {
         try await Self.doesNotQuit(while: { $0.isSettingsOpen = $1 })
     }
 
-    /// With "Quit app" on, the app doesn't wait to quit after its extractions while an update is
-    /// offered in the main window, whose button restarts into it, and quits after the next once
-    /// it's not.
+    /// With "Quit app" on, the app doesn't wait to quit after its extractions while an update
+    /// shows at the bottom of the main window, whose pill installs it, and quits after the next
+    /// once none does.
     @Test
-    func doesNotQuitWhileAnUpdateIsOffered() async throws {
-        try await Self.doesNotQuit(while: { $0.isUpdateOffered = $1 })
+    func doesNotQuitWhileAnUpdateShows() async throws {
+        try await Self.doesNotQuit(while: { $0.isUpdateShown = $1 })
     }
 
     /// Doesn't wait to quit after the first archive while `setting` is set, and quits after the
@@ -1047,7 +1047,7 @@ struct MainWindowTests {
     /// As archives extract, the window grows by the update bar's height as it shows, its top
     /// where it is, and shrinks back as it goes.
     @Test
-    func makesRoomForAnUpdateWhileArchivesExtract() {
+    func makesRoomForAnUpdateWhileArchivesExtract() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
@@ -1055,53 +1055,140 @@ struct MainWindowTests {
         placement.attach(window, isEmpty: false)
         let queued = window.frame
 
-        placement.setUpdateBar(height: UpdateBar.height)
+        await placement.setUpdateBar(height: UpdateBar.height)
         #expect(window.frame.maxY == queued.maxY)
         #expect(window.frame.height == queued.height + UpdateBar.height)
         #expect(window.frame.width == queued.width)
 
-        placement.setUpdateBar(height: 0)
+        await placement.setUpdateBar(height: 0)
         #expect(window.frame == queued)
 
         // Placed for archives queued while the bar shows, at the minimum with room for it.
-        placement.setUpdateBar(height: UpdateBar.height)
+        await placement.setUpdateBar(height: UpdateBar.height)
         placement.showQueue()
         #expect(window.frame.height == queued.height + UpdateBar.height)
         #expect(Self.saved(store) == nil)
     }
 
-    /// Empty, the window keeps its size as the update bar shows, unless it's smaller than its
-    /// minimum with the bar, and where it's left is still where its user left it.
+    /// Empty, the window grows at its bottom by the update bar's height as it shows, its top
+    /// where it is, and shrinks back as it goes. Where it's left is remembered without the bar.
     @Test
-    func makesRoomForAnUpdateInTheEmptyWindowOnlyIfItMust() async {
+    func growsTheEmptyWindowForAnUpdate() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
         let placement = MainWindow(store: store)
         placement.attach(window, isEmpty: true)
-        let left = CGRect(x: 120, y: 140, width: 320, height: 280)
+        let left = CGRect(x: 120, y: 300, width: 320, height: 280)
         window.setFrame(left, display: false)
         await Self.settle()
 
-        placement.setUpdateBar(height: UpdateBar.height)
-        #expect(window.frame == left)
-        placement.setUpdateBar(height: 0)
-        #expect(window.frame == left)
+        await placement.setUpdateBar(height: UpdateBar.height)
+        await Self.settle()
+        #expect(window.frame == Self.grown(left))
+        #expect(Self.saved(store) == left)
 
-        let smallest = CGRect(origin: left.origin, size: Self.minimumFrame(of: window))
-        window.setFrame(smallest, display: false)
+        // Moved while the bar shows, it's remembered without the bar.
+        let moved = CGRect(x: 200, y: 260, width: 320, height: 320)
+        window.setFrame(moved, display: false)
         await Self.settle()
-        placement.setUpdateBar(height: UpdateBar.height)
+        let movedLeft = CGRect(x: 200, y: 300, width: 320, height: 280)
+        #expect(Self.saved(store) == movedLeft)
+
+        await placement.setUpdateBar(height: 0)
         await Self.settle()
-        #expect(window.frame.height == smallest.height + UpdateBar.height)
-        #expect(window.frame.maxY == smallest.maxY)
-        #expect(Self.saved(store) == smallest)
+        #expect(window.frame == movedLeft)
+        #expect(Self.saved(store) == movedLeft)
+    }
+
+    /// Empty, the window opens where it was left with room for an update that already shows.
+    @Test
+    func opensWithRoomForAnUpdateThatShows() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let left = CGRect(x: 120, y: 300, width: 320, height: 280)
+        store.set(NSStringFromRect(left), forKey: MainWindow.frameKey)
+
+        let placement = MainWindow(store: store)
+        await placement.setUpdateBar(height: UpdateBar.height)
+        placement.attach(window, isEmpty: true)
+        #expect(window.frame == Self.grown(left))
+        #expect(Self.saved(store) == left)
+    }
+
+    /// The window grows for the update bar in steps, or in one for a user who asked for less
+    /// motion.
+    @Test(arguments: [false, true])
+    func animatesTheWindowUnlessMotionIsReduced(reduces: Bool) async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { reduces })
+        placement.attach(window, isEmpty: true)
+        let left = CGRect(x: 120, y: 300, width: 320, height: 280)
+        window.setFrame(left, display: false)
+        await Self.settle()
+
+        let heights = Heights()
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: nil
+        ) { _ in
+            MainActor.assumeIsolated { heights.values.append(window.frame.height) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        await placement.setUpdateBar(height: UpdateBar.height)
+        #expect(window.frame == Self.grown(left))
+        #expect(heights.values.last == left.height + UpdateBar.height)
+        #expect((heights.values.count > 1) == !reduces, "heights: \(heights.values)")
+    }
+
+    /// An update that goes as the window grows for it shrinks the window back to where it was,
+    /// not by the bar from where it's on the way.
+    @Test
+    func shrinksBackFromWhereItGrowsTo() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { false })
+        placement.attach(window, isEmpty: true)
+        let left = CGRect(x: 120, y: 300, width: 320, height: 280)
+        window.setFrame(left, display: false)
+        await Self.settle()
+
+        let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
+        try? await Task.sleep(for: .milliseconds(50))
+        await placement.setUpdateBar(height: 0)
+        await growing.value
+        await Self.settle()
+        #expect(window.frame == left)
+        #expect(Self.saved(store) == left)
+    }
+
+    /// Archives queued as the window grows for an update put it at the top right, with room for
+    /// the bar: the animation doesn't set its frames over that.
+    @Test
+    func placesTheQueueOverTheWindowsAnimation() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { false })
+        placement.attach(window, isEmpty: true)
+        window.setFrame(CGRect(x: 120, y: 300, width: 320, height: 280), display: false)
+        await Self.settle()
+
+        let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
+        try? await Task.sleep(for: .milliseconds(50))
+        placement.showQueue()
+        await growing.value
+        // Past where the animation would end.
+        try? await Task.sleep(for: .seconds(UpdateBar.duration))
+        #expect(window.frame == Self.grown(Self.topRight(of: window)))
     }
 
     /// As archives extract, the window is as tall as the queue, its top where it is, and no
     /// shorter than its minimum.
     @Test
-    func fitsTheWindowToTheQueue() {
+    func fitsTheWindowToTheQueue() async {
         let (store, window, suite) = Self.make()
         defer { Self.end(window, suite) }
         window.orderFront(nil)
@@ -1114,11 +1201,11 @@ struct MainWindowTests {
         #expect(window.frame.maxY == queued.maxY)
         #expect(window.frame.width == queued.width)
 
-        placement.setUpdateBar(height: UpdateBar.height)
+        await placement.setUpdateBar(height: UpdateBar.height)
         #expect(window.contentLayoutRect.height == 300 + UpdateBar.height)
         #expect(window.frame.maxY == queued.maxY)
 
-        placement.setUpdateBar(height: 0)
+        await placement.setUpdateBar(height: 0)
         placement.setQueue(height: 50)
         #expect(window.frame == queued)
         #expect(Self.saved(store) == nil)
@@ -1186,6 +1273,19 @@ struct MainWindowTests {
     static func end(_ window: NSWindow, _ suite: String) {
         window.orderOut(nil)
         UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
+
+    /// `frame` grown at its bottom by the update bar, its top where it is.
+    static func grown(_ frame: CGRect) -> CGRect {
+        CGRect(
+            x: frame.minX, y: frame.minY - UpdateBar.height, width: frame.width,
+            height: frame.height + UpdateBar.height)
+    }
+
+    /// The heights a window takes, as it posts them.
+    @MainActor
+    final class Heights {
+        var values: [CGFloat] = []
     }
 
     static func saved(_ store: UserDefaults) -> CGRect? {
@@ -1285,7 +1385,7 @@ struct QueueHeightTests {
         let told = Told()
         let state = ArchivesState()
         state.items = items
-        let view = ArchiveView(state: state, updates: Updates(starting: false)) { told.height = $0 }
+        let view = ArchiveView(state: state, updates: .preview(.idle)) { told.height = $0 }
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: MainWindow.minimumSize),
             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
@@ -1386,68 +1486,17 @@ struct ArchivePickerTests {
     }
 }
 
-/// The update the main window offers: one that's ready restarts into it, one that's found opens
-/// Sparkle's window for it, and Later stops offering either.
+/// The bar at the bottom of the main window takes the room the window grows by for it only once
+/// it has it: before, it hangs below the window, and takes none.
 @Suite
 @MainActor
-struct UpdatesTests {
-    @Test
-    func restartsIntoAReadyUpdate() {
-        let updates = Updates(starting: false)
-        var installs = 0
-        updates.offerReady(version: "0.2.0") { installs += 1 }
-        #expect(updates.offer == .ready(version: "0.2.0"))
-
-        updates.update()
-        #expect(installs == 1)
-    }
-
-    @Test
-    func stopsOfferingAnUpdateLater() {
-        let updates = Updates(starting: false)
-        var installs = 0
-        updates.offerReady(version: "0.2.0") { installs += 1 }
-        updates.later()
-        #expect(updates.offer == nil)
-        updates.update()
-        #expect(installs == 0)
-
-        updates.offerAvailable(version: "0.3.0")
-        updates.later()
-        #expect(updates.offer == nil)
-    }
-
-    /// A found update is withdrawn once Sparkle's window shows it, or its session ends; a ready
-    /// one isn't, as it's still installed by a restart.
-    @Test
-    func withdrawsAFoundUpdateOnly() {
-        let updates = Updates(starting: false)
-        updates.offerAvailable(version: "0.2.0")
-        #expect(updates.offer == .available(version: "0.2.0"))
-        updates.withdrawAvailable()
-        #expect(updates.offer == nil)
-
-        updates.offerReady(version: "0.2.0") {}
-        updates.withdrawAvailable()
-        #expect(updates.offer == .ready(version: "0.2.0"))
-    }
-
-    /// Sparkle shows nothing of its own for an update it downloaded, or found on a schedule: the
-    /// main window offers them.
-    @Test
-    func takesSparklesScheduledUpdatesFromIt() {
-        let updates = Updates(starting: false)
-        #expect(updates.supportsGentleScheduledUpdateReminders)
-        let item = SUAppcastItem.empty()
-        #expect(!updates.standardUserDriverShouldHandleShowingScheduledUpdate(item, andInImmediateFocus: true))
-
-        var installs = 0
-        let updater = SPUUpdater(
-            hostBundle: .main, applicationBundle: .main,
-            userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil), delegate: nil)
-        #expect(updates.updater(updater, willInstallUpdateOnQuit: item) { installs += 1 })
-        #expect(updates.offer == .ready(version: item.displayVersionString))
-        updates.update()
-        #expect(installs == 1)
+struct UpdateBarTests {
+    @Test(arguments: [false, true])
+    func takesItsRoomOnlyOnceItHasIt(hasRoom: Bool) {
+        let updates = Updates.preview(
+            .available(UpdateRelease(version: "0.2.0"), isDownloaded: false), appName: "Archives",
+            currentVersion: "0.1.0")
+        let bar = NSHostingView(rootView: UpdateBar(updates: updates, hasRoom: hasRoom, isVisible: hasRoom))
+        #expect(bar.fittingSize.height == (hasRoom ? UpdateBar.height : 0))
     }
 }

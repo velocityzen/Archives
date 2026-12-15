@@ -55,9 +55,9 @@ class ArchivesState {
     /// Whether Settings is open, where "Quit app" may be turned off: the app doesn't quit after
     /// its extractions while it is. Settings tells it as it opens and closes.
     @ObservationIgnored var isSettingsOpen = false
-    /// Whether an update is offered at the bottom of the main window, with a button to restart
-    /// into it: the app doesn't quit after its extractions while it is, so the button stays.
-    @ObservationIgnored var isUpdateOffered = false
+    /// Whether an update shows at the bottom of the main window, such as one found or ready to
+    /// install: the app doesn't quit after its extractions while one does, so it stays.
+    @ObservationIgnored var isUpdateShown = false
 
     /// A queue that reads its settings from `store`, the app's by default, extracts up to
     /// `limit` archives at once, and extracts each with `extract`. With "Quit app" on, it calls
@@ -237,10 +237,10 @@ class ArchivesState {
     }
 
     /// Whether the app quits once its extractions are done: they all succeeded, Settings, where
-    /// "Quit app" may be turned off, isn't open, and no update is offered.
+    /// "Quit app" may be turned off, isn't open, and no update shows.
     private var shouldQuit: Bool {
         quitAfterExtraction && extracting == 0 && hasCompleted && !hasErrors
-            && !isSettingsOpen && !isUpdateOffered
+            && !isSettingsOpen && !isUpdateShown
     }
 
     /// Quits the app after a wait, which an archive queued meanwhile cancels, if it still should.

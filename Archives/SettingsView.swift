@@ -1,3 +1,4 @@
+import SparkleUI
 import SwiftUI
 
 /// Settings, which sets `isOpen` while it's open.
@@ -73,5 +74,5 @@ struct SettingsView: View {
 }
 
 #Preview {
-    SettingsView(isOpen: .constant(true), updates: Updates(starting: false))
+    SettingsView(isOpen: .constant(true), updates: .preview(.idle, appName: "Archives", currentVersion: "0.1.0"))
 }

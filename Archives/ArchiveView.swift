@@ -1,3 +1,4 @@
+import SparkleUI
 import SwiftUI
 
 struct ArchiveView: View {
@@ -15,6 +16,10 @@ struct ArchiveView: View {
     var updates: Updates
     /// Told the height the queue takes below the title bar, as it changes: the window takes it.
     var onQueueHeight: (CGFloat) -> Void = { _ in }
+    /// Told the height of the update bar, or none, as the window grows for it or shrinks back:
+    /// it returns once the window has.
+    var onUpdateBar: (CGFloat) async -> Void = { _ in }
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var isTargeted = false
     @State private var picker = ArchivePicker()
     /// The height of the header above the list, measured: none, with archives done and some
@@ -22,6 +27,15 @@ struct ArchiveView: View {
     @State private var headerHeight = ArchiveView.minimumHeaderHeight
     /// The height of a row of the list with its divider, measured: they're all as high.
     @State private var rowHeight: CGFloat = 0
+    /// Whether the update bar takes its room below the content, which the window grows by.
+    @State private var hasUpdateBarRoom = false
+    /// Whether the update bar shows, once it has its room.
+    @State private var isUpdateBarVisible = false
+    /// The content's height, measured: the window's, without the update bar's.
+    @State private var contentHeight: CGFloat = 0
+    /// The content's height, held while the window grows for the update bar or shrinks back:
+    /// the content stays where it is, at the window's top, while the window's bottom moves.
+    @State private var heldHeight: CGFloat?
     /// The row measured for `rowHeight`, which never shows.
     private static let sampleItem = ArchiveItem(url: URL(fileURLWithPath: "/archive.zip"), status: .pending)
 
@@ -40,11 +54,19 @@ struct ArchiveView: View {
             }
             .frame(
                 minWidth: MainWindow.minimumSize.width, minHeight: MainWindow.minimumSize.height,
-                idealHeight: idealHeight)
-
-            if let offer = updates.offer {
-                UpdateBar(offer: offer, update: updates.update, later: updates.later)
+                idealHeight: idealHeight
+            )
+            .frame(height: heldHeight)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+                contentHeight = height
             }
+
+            UpdateBar(updates: updates, hasRoom: hasUpdateBarRoom, isVisible: isUpdateBarVisible)
+        }
+        // The content at the top while the window is taller, as it grows or shrinks.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .task(id: updates.state != .idle) {
+            await showUpdateBar(updates.state != .idle)
         }
         .background {
             VisualEffectView(
@@ -91,6 +113,46 @@ struct ArchiveView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, chooseArchives)
+    }
+
+    /// Grows the window for the update bar, and then fades the bar in, as an update starts to
+    /// show. Fades the bar out, and then shrinks the window back, as none shows. A change while
+    /// it does cancels it, and the next goes on from where it is.
+    private func showUpdateBar(_ shows: Bool) async {
+        if shows {
+            if !hasUpdateBarRoom {
+                // The window grows below the content, and the bar then takes what it grew by.
+                heldHeight = contentHeight
+                await onUpdateBar(UpdateBar.height)
+                guard !Task.isCancelled else { return }
+                hasUpdateBarRoom = true
+                heldHeight = nil
+            }
+            withAnimation(fade) {
+                isUpdateBarVisible = true
+            }
+        } else {
+            if isUpdateBarVisible {
+                withAnimation(fade) {
+                    isUpdateBarVisible = false
+                }
+                if !reducesMotion {
+                    guard (try? await Task.sleep(for: .seconds(UpdateBar.duration))) != nil else { return }
+                }
+            }
+            guard hasUpdateBarRoom || heldHeight != nil else { return }
+            // The bar gives its room back below the content, and the window then shrinks.
+            heldHeight = contentHeight
+            hasUpdateBarRoom = false
+            await onUpdateBar(0)
+            guard !Task.isCancelled else { return }
+            heldHeight = nil
+        }
+    }
+
+    /// How the update bar fades in or out: at once, for a user who asked for less motion.
+    private var fade: Animation? {
+        reducesMotion ? nil : .easeInOut(duration: UpdateBar.duration)
     }
 
     private func chooseArchives() {
@@ -333,7 +395,7 @@ struct ArchiveView: View {
 }
 
 #Preview("Empty State") {
-    ArchiveView(state: ArchivesState(), updates: Updates(starting: false))
+    ArchiveView(state: ArchivesState(), updates: .archives())
         .inMainWindow()
 }
 
@@ -346,7 +408,7 @@ struct ArchiveView: View {
             progress: 0.4
         )
     ]
-    return ArchiveView(state: state, updates: Updates(starting: false))
+    return ArchiveView(state: state, updates: .archives())
         .inMainWindow()
 }
 
@@ -372,7 +434,7 @@ struct ArchiveView: View {
             status: .pending
         ),
     ]
-    return ArchiveView(state: state, updates: Updates(starting: false))
+    return ArchiveView(state: state, updates: .archives())
         .inMainWindow()
 }
 
@@ -392,7 +454,7 @@ struct ArchiveView: View {
             status: .success(destination: "/Users/test/Downloads/archive3")
         ),
     ]
-    return ArchiveView(state: state, updates: Updates(starting: false))
+    return ArchiveView(state: state, updates: .archives())
         .inMainWindow()
 }
 
@@ -412,7 +474,7 @@ struct ArchiveView: View {
             status: .pending
         ),
     ]
-    return ArchiveView(state: state, updates: Updates(starting: false))
+    return ArchiveView(state: state, updates: .archives())
         .inMainWindow()
 }
 
@@ -424,7 +486,7 @@ struct ArchiveView: View {
             status: .error("Password-protected archives aren't supported.")
         )
     ]
-    return ArchiveView(state: state, updates: Updates(starting: false))
+    return ArchiveView(state: state, updates: .archives())
         .inMainWindow()
 }
 
@@ -439,17 +501,17 @@ struct ArchiveView: View {
             status: .extracting
         )
     ]
-    return ArchiveView(state: state, updates: Updates(starting: false))
+    return ArchiveView(state: state, updates: .archives())
         .inMainWindow()
 }
 
 #Preview("Update Ready") {
-    ArchiveView(state: ArchivesState(), updates: .offering(.ready(version: "0.2.0")))
+    ArchiveView(state: ArchivesState(), updates: .archives(.readyToRestart(.next)))
         .inMainWindow()
 }
 
 #Preview("Update Available") {
-    ArchiveView(state: ArchivesState(), updates: .offering(.available(version: "0.2.0")))
+    ArchiveView(state: ArchivesState(), updates: .archives(.available(.next, isDownloaded: false)))
         .inMainWindow()
 }
 
@@ -462,7 +524,7 @@ struct ArchiveView: View {
             progress: 0.4
         )
     ]
-    return ArchiveView(state: state, updates: .offering(.ready(version: "0.2.0")))
+    return ArchiveView(state: state, updates: .archives(.readyToRestart(.next)))
         .inMainWindow()
 }
 
@@ -478,7 +540,7 @@ struct ArchiveView: View {
             status: .success(destination: "/Users/test/Downloads/archive2")
         ),
     ]
-    return ArchiveView(state: state, updates: .offering(.ready(version: "0.2.0")))
+    return ArchiveView(state: state, updates: .archives(.readyToRestart(.next)))
         .inMainWindow()
 }
 
@@ -490,7 +552,7 @@ struct ArchiveView: View {
             status: .error("Password-protected archives aren't supported.")
         )
     ]
-    return ArchiveView(state: state, updates: .offering(.available(version: "0.2.0")))
+    return ArchiveView(state: state, updates: .archives(.available(.next, isDownloaded: false)))
         .inMainWindow()
 }
 
@@ -509,7 +571,7 @@ struct ArchiveView: View {
                 status: .pending
             )
         }
-    return ArchiveView(state: state, updates: Updates(starting: false))
+    return ArchiveView(state: state, updates: .archives())
         .inMainWindow()
 }
 
@@ -522,15 +584,17 @@ extension View {
 }
 
 extension Updates {
-    /// Updates that offer `offer`, without Sparkle, for previews.
-    fileprivate static func offering(_ offer: UpdateOffer) -> Updates {
-        let updates = Updates(starting: false)
-        switch offer {
-            case .ready(let version):
-                updates.offerReady(version: version) {}
-            case .available(let version):
-                updates.offerAvailable(version: version)
-        }
-        return updates
+    /// Archives' updates at `state`, without Sparkle, for previews.
+    fileprivate static func archives(_ state: UpdateState = .idle) -> Updates {
+        .preview(state, appName: "Archives", currentVersion: "0.1.0")
+    }
+}
+
+extension UpdateRelease {
+    /// A release after 0.1.0, with SparkleUI's sample notes, for previews.
+    fileprivate static var next: UpdateRelease {
+        var release = UpdateRelease.sample
+        release.version = "0.2.0"
+        return release
     }
 }

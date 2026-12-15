@@ -10,6 +10,10 @@ import SwiftUI
 /// the queue, and it grows and shrinks with the queue, its top where it is, no taller than its
 /// screen. Where it goes after that isn't remembered: the queue isn't emptied until the app
 /// quits. Only where the user moves it is remembered, not where it's placed as it opens.
+///
+/// As an update shows, the window grows at its bottom for the bar it shows in, animated, its top
+/// where it is, and it shrinks back as the update goes. Where it's left is remembered without the
+/// bar, and it opens with room for the bar while one shows.
 final class MainWindow {
     /// The size the empty window first opens at, centered.
     static let emptySize = CGSize(width: 250, height: 250)
@@ -22,6 +26,8 @@ final class MainWindow {
     static let frameKey = "emptyWindowFrame"
 
     private let store: UserDefaults
+    /// Whether the user asked for less motion: the window then changes for the update bar at once.
+    private let reducesMotion: () -> Bool
     private weak var window: NSWindow?
     private var observers: [NSObjectProtocol] = []
     /// Whether the window is empty: where it's left is remembered only then.
@@ -31,13 +37,23 @@ final class MainWindow {
     /// Where the window was placed as it opened, which it's kept at until it shows: SwiftUI
     /// places it after its content is in it, where it was placed here.
     private var openingFrame: CGRect?
-    /// The height of the bar an update is offered in, below the content, while it shows.
+    /// The height of the bar an update shows in, below the content, while it shows, or that the
+    /// window grows or shrinks to.
     private var updateBarHeight: CGFloat = 0
+    /// How many animations of the window's frame run: where it's left isn't remembered while one
+    /// does, and a frame it's placed at ends them.
+    private var resizes = 0
+    /// The frame the window goes to while an animation runs, or was placed at during one.
+    private var resizeTarget: CGRect?
     /// The height the queue takes below the title bar, above the update bar, as archives extract.
     private var queueHeight = MainWindow.minimumSize.height
 
-    init(store: UserDefaults = .standard) {
+    init(
+        store: UserDefaults = .standard,
+        reducesMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    ) {
         self.store = store
+        self.reducesMotion = reducesMotion
     }
 
     /// Takes the window the content is in and places it: where it was left, if it's empty;
@@ -55,7 +71,8 @@ final class MainWindow {
         if !isEmpty {
             showQueue()
         } else if let saved = savedFrame {
-            place(Self.fitted(saved, onto: NSScreen.screens.map(\.visibleFrame), minimum: minimumFrame(of: window)))
+            let frame = withUpdateBar(saved)
+            place(Self.fitted(frame, onto: NSScreen.screens.map(\.visibleFrame), minimum: minimumFrame(of: window)))
         }
         // Without a queue, as they're posted: one posted as the window is placed is ignored.
         observers = [NSWindow.didMoveNotification, NSWindow.didResizeNotification].map { name in
@@ -84,21 +101,24 @@ final class MainWindow {
         }
     }
 
-    /// Makes room for the bar an update is offered in, `height` high, or none, below the content,
-    /// its top where it is. As archives extract, the window is as tall as the queue and the bar;
-    /// empty, it only grows to its minimum, if it's smaller.
-    func setUpdateBar(height: CGFloat) {
+    /// Makes room for the bar an update shows in, `height` high, or none, below the content: the
+    /// window grows or shrinks at its bottom, animated, its top where it is, and this returns once
+    /// it has. As archives extract, the window is as tall as the queue and the bar; empty, it grows
+    /// or shrinks by the bar, unless it's then off its screen's bottom: it's moved up to there.
+    func setUpdateBar(height: CGFloat) async {
         guard height != updateBarHeight else { return }
+        let change = height - updateBarHeight
         updateBarHeight = height
-        guard let window else { return }
+        guard let window, let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        // Where an animation that runs takes it, not where it's on the way.
+        let frame = resizeTarget ?? window.frame
         guard isEmpty else {
-            fitQueue()
+            await resize(to: queueFrame(of: window, on: screen))
             return
         }
-        let frame = window.frame
-        let minimum = minimumFrame(of: window).height
-        guard frame.height < minimum else { return }
-        place(CGRect(x: frame.minX, y: frame.maxY - minimum, width: frame.width, height: minimum))
+        let grown = max(frame.height + change, minimumFrame(of: window).height)
+        let bottom = max(frame.maxY - grown, min(frame.minY, screen.minY))
+        await resize(to: CGRect(x: frame.minX, y: bottom, width: frame.width, height: grown))
     }
 
     /// `height`, no less than `minimum`, and no taller than `screen` with `margin` above and
@@ -144,8 +164,8 @@ final class MainWindow {
         return frame.isEmpty ? nil : frame
     }
 
-    /// The window's frame around content of the minimum size, and the bar an update is offered
-    /// in, if it shows: the content is laid out below the title bar, which the window's content
+    /// The window's frame around content of the minimum size, and the bar an update shows in, if
+    /// it shows: the content is laid out below the title bar, which the window's content
     /// view reaches under.
     private func minimumFrame(of window: NSWindow) -> CGSize {
         let layout = window.contentLayoutRect.size
@@ -154,7 +174,7 @@ final class MainWindow {
             height: Self.minimumSize.height + updateBarHeight + window.frame.height - layout.height)
     }
 
-    /// The window's height around the queue, and the bar an update is offered in, if it shows,
+    /// The window's height around the queue, and the bar an update shows in, if it shows,
     /// no taller than `screen` allows.
     private func queueFrameHeight(of window: NSWindow, on screen: CGRect) -> CGFloat {
         let titleBar = window.frame.height - window.contentLayoutRect.height
@@ -167,27 +187,79 @@ final class MainWindow {
     /// be below its screen's, `margin` from it: it's moved up to there.
     private func fitQueue() {
         guard let window, let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let frame = queueFrame(of: window, on: screen)
+        guard frame != window.frame else { return }
+        place(frame)
+    }
+
+    /// The window's frame as tall as the queue, its top where it is, unless its bottom would then
+    /// be below `screen`'s, `margin` from it: it's moved up to there.
+    private func queueFrame(of window: NSWindow, on screen: CGRect) -> CGRect {
         let frame = window.frame
         let height = queueFrameHeight(of: window, on: screen)
-        guard height != frame.height else { return }
+        guard height != frame.height else { return frame }
         let bottom = max(frame.maxY - height, screen.minY + Self.margin)
-        place(CGRect(x: frame.minX, y: bottom, width: frame.width, height: height))
+        return CGRect(x: frame.minX, y: bottom, width: frame.width, height: height)
+    }
+
+    /// Animates the window to `frame`, and returns once it's there, or placed elsewhere. A window
+    /// that doesn't show, or a user who asked for less motion, gets it at once.
+    private func resize(to frame: CGRect) async {
+        guard let window else { return }
+        guard window.isVisible, !reducesMotion() else {
+            place(frame)
+            return
+        }
+        resizes += 1
+        resizeTarget = frame
+        defer {
+            resizes -= 1
+            if resizes == 0 {
+                resizeTarget = nil
+            }
+        }
+        await withCheckedContinuation { continuation in
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = UpdateBar.duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                window.animator().setFrame(frame, display: true)
+            } completionHandler: {
+                continuation.resume()
+            }
+        }
     }
 
     private func place(_ frame: CGRect) {
         guard let window else { return }
         isPlacing = true
         defer { isPlacing = false }
-        window.setFrame(frame, display: true)
+        if resizes > 0 {
+            // The animation would set its frames over this one, but one of no length ends it.
+            resizeTarget = frame
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                window.animator().setFrame(frame, display: true)
+            }
+        } else {
+            window.setFrame(frame, display: true)
+        }
         if !window.isVisible {
             openingFrame = window.frame
         }
     }
 
+    /// `frame`, the window's without the update bar, grown at its bottom by the bar while one
+    /// shows.
+    private func withUpdateBar(_ frame: CGRect) -> CGRect {
+        CGRect(
+            x: frame.minX, y: frame.minY - updateBarHeight, width: frame.width,
+            height: frame.height + updateBarHeight)
+    }
+
     /// Keeps the window where it was placed until it shows, and then remembers where it's left
-    /// while it's empty.
+    /// while it's empty, once it's done changing for the update bar.
     private func windowChanged() {
-        guard !isPlacing, let window else { return }
+        guard !isPlacing, resizes == 0, let window else { return }
         guard window.isVisible else {
             if let openingFrame {
                 place(openingFrame)
@@ -196,7 +268,12 @@ final class MainWindow {
         }
         openingFrame = nil
         if isEmpty {
-            store.set(NSStringFromRect(window.frame), forKey: Self.frameKey)
+            // Without the update bar, which it opens with room for only while one shows.
+            let frame = window.frame
+            let left = CGRect(
+                x: frame.minX, y: frame.minY + updateBarHeight, width: frame.width,
+                height: frame.height - updateBarHeight)
+            store.set(NSStringFromRect(left), forKey: Self.frameKey)
         }
     }
 }

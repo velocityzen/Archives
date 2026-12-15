@@ -1166,8 +1166,8 @@ struct MainWindowTests {
         #expect(Self.saved(store) == left)
     }
 
-    /// The window grows for the update bar in steps, or in one for a user who asked for less
-    /// motion.
+    /// The window grows for the update bar over `UpdateBar.duration`, or at once for a user who
+    /// asked for less motion.
     @Test(arguments: [false, true])
     func animatesTheWindowUnlessMotionIsReduced(reduces: Bool) async {
         let (store, window, suite) = Self.make()
@@ -1179,17 +1179,9 @@ struct MainWindowTests {
         window.setFrame(left, display: false)
         await Self.settle()
 
-        let heights = Heights()
-        let observer = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification, object: window, queue: nil
-        ) { _ in
-            MainActor.assumeIsolated { heights.values.append(window.frame.height) }
-        }
-        defer { NotificationCenter.default.removeObserver(observer) }
-        await placement.setUpdateBar(height: UpdateBar.height)
+        let change = await Self.watch(window) { await placement.setUpdateBar(height: UpdateBar.height) }
         #expect(window.frame == Self.grown(left))
-        #expect(heights.values.last == left.height + UpdateBar.height)
-        #expect((heights.values.count > 1) == !reduces, "heights: \(heights.values)")
+        Self.expect(change, from: left, to: window.frame, animated: !reduces)
     }
 
     /// A change of the window's frame besides the update bar's.
@@ -1198,8 +1190,8 @@ struct MainWindowTests {
     }
 
     /// The window's frame changes as archives are queued, as the queue grows and as it empties
-    /// as it does for the update bar: animated, or at once for a user who asked for less motion.
-    /// On the way, it isn't where it goes yet.
+    /// as it does for the update bar: over `UpdateBar.duration`, or at once for a user who asked
+    /// for less motion.
     @Test(arguments: Change.allCases, [false, true])
     func animatesEveryChangeUnlessMotionIsReduced(_ change: Change, reduces: Bool) async {
         let (store, window, suite) = Self.make()
@@ -1214,7 +1206,7 @@ struct MainWindowTests {
         }
         let before = window.frame
 
-        let changing = Task {
+        let watched = await Self.watch(window) {
             switch change {
                 case .queueFromElsewhere: await placement.showQueue(from: .elsewhere)
                 case .queueFromTheWindow: await placement.showQueue(from: .window)
@@ -1222,11 +1214,8 @@ struct MainWindowTests {
                 case .empty: await placement.showEmpty()
             }
         }
-        try? await Task.sleep(for: .seconds(UpdateBar.duration / 4))
-        let onTheWay = window.frame
-        await changing.value
         #expect(window.frame != before)
-        #expect((onTheWay == window.frame) == reduces, "\(before) → \(onTheWay) → \(window.frame)")
+        Self.expect(watched, from: before, to: window.frame, animated: !reduces)
     }
 
     /// What's told while the window is on its way.
@@ -1247,8 +1236,11 @@ struct MainWindowTests {
         window.setFrame(CGRect(x: 120, y: 300, width: 320, height: 280), display: false)
         await Self.settle()
 
-        let queueing = Task { await placement.showQueue(from: .elsewhere) }
-        try? await Task.sleep(for: .seconds(UpdateBar.duration / 4))
+        let before = window.frame
+        // Runs until the animation starts, in this turn of the main actor: the window is where it
+        // was, on its way to the corner, as the height or the bar is told.
+        let queueing = Task.immediate { await placement.showQueue(from: .elsewhere) }
+        #expect(window.frame == before)
         switch told {
             case .queueHeight: await placement.setQueue(height: 300)
             case .updateBar: await placement.setUpdateBar(height: UpdateBar.height)
@@ -1577,8 +1569,41 @@ struct MainWindowTests {
 
     /// The heights a window takes, as it posts them.
     @MainActor
-    final class Heights {
-        var values: [CGFloat] = []
+    /// How `change` moved the window: its frame just as the change started, and how long the
+    /// change took.
+    struct Watched {
+        var atStart: CGRect
+        var took: Duration
+    }
+
+    /// Runs `change` and watches it move `window`. The frame at its start is read in the turn
+    /// of the main actor in which it started, before any step of an animation could run, however
+    /// slow the Mac is.
+    static func watch(_ window: NSWindow, _ change: @escaping @MainActor () async -> Void) async -> Watched {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let changing = Task.immediate { await change() }
+        let atStart = window.frame
+        await changing.value
+        return Watched(atStart: atStart, took: start.duration(to: clock.now))
+    }
+
+    /// Expects a change of the window from `before` to `after`: animated, it left the window at
+    /// `before` as it started and took `UpdateBar.duration`, which a slow Mac only stretches. At
+    /// once, it left the window at `after` as it started.
+    static func expect(
+        _ watched: Watched, from before: CGRect, to after: CGRect, animated: Bool,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        #expect(
+            watched.atStart == (animated ? before : after), "\(before) → \(watched.atStart) → \(after)",
+            sourceLocation: sourceLocation)
+        if animated {
+            // Half of it, for the clocks of the animation and of the test.
+            #expect(
+                watched.took >= .seconds(UpdateBar.duration / 2), "took \(watched.took)",
+                sourceLocation: sourceLocation)
+        }
     }
 
     static func saved(_ store: UserDefaults) -> CGRect? {

@@ -730,18 +730,18 @@ struct QueueTests {
 
         state.enqueue(folder.appending(path: "first.zip"))
         await Self.until { state.hasCompleted }
-        #expect(state.isWaitingToQuit)
+        #expect(state.isWaiting)
         await clock.sleeping()
 
         state.enqueue(folder.appending(path: "second.zip"))
-        #expect(!state.isWaitingToQuit)
+        #expect(!state.isWaiting)
         // Past when it would have quit, while the second extracts.
         clock.advance(by: .seconds(3))
         #expect(state.items.last?.status == .extracting)
 
         gate.open()
         await Self.until { state.hasCompleted }
-        #expect(state.isWaitingToQuit)
+        #expect(state.isWaiting)
         await clock.sleeping()
         clock.advance(by: .seconds(3) - .nanoseconds(1))
         #expect(clock.sleepers == 1)
@@ -751,51 +751,98 @@ struct QueueTests {
 
         #expect(state.items.allSatisfy { if case .success = $0.status { true } else { false } })
         #expect(quits.withLock { $0 } == 1)
-        #expect(!state.isWaitingToQuit)
+        #expect(!state.isWaiting)
         #expect(clock.sleepers == 0)
     }
 
-    /// With "Quit app" on, the app doesn't wait to quit after its extractions while Settings is
-    /// open, where "Quit app" may be turned off, and quits after the next with Settings closed.
+    /// With "Quit app" on, the app doesn't quit after its extractions while Settings is open,
+    /// where "Quit app" may be turned off: the queue empties instead. It quits after the next
+    /// with Settings closed.
     @Test
     func doesNotQuitWhileSettingsIsOpen() async throws {
         try await Self.doesNotQuit(while: { $0.isSettingsOpen = $1 })
     }
 
-    /// With "Quit app" on, the app doesn't wait to quit after its extractions while an update
-    /// shows at the bottom of the main window, whose pill installs it, and quits after the next
-    /// once none does.
+    /// With "Quit app" on, the app doesn't quit after its extractions while an update shows at
+    /// the bottom of the main window, whose pill installs it: the queue empties instead. It quits
+    /// after the next once none does.
     @Test
     func doesNotQuitWhileAnUpdateShows() async throws {
         try await Self.doesNotQuit(while: { $0.isUpdateShown = $1 })
     }
 
-    /// Doesn't wait to quit after the first archive while `setting` is set, and quits after the
-    /// second once it isn't.
+    /// Doesn't quit after the first archive while `setting` is set, but empties the queue once
+    /// the wait is over, and quits after the second once it isn't.
     static func doesNotQuit(while setting: (ArchivesState, Bool) -> Void) async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try Self.store(in: folder)
         store.set(true, forKey: Preferences.quitAfterExtraction.key)
         let clock = TestClock()
+        let quits = Mutex(0)
         let (quit, quitting) = AsyncStream<Void>.makeStream()
         let state = ArchivesState(
-            store: store, clock: clock, terminate: { quitting.yield() },
+            store: store, clock: clock,
+            terminate: {
+                quits.withLock { $0 += 1 }
+                quitting.yield()
+            },
             extract: { url, _, _, _ in .success(url.deletingPathExtension()) })
 
         setting(state, true)
         state.enqueue(folder.appending(path: "first.zip"))
         await Self.until { state.hasCompleted }
-        #expect(!state.isWaitingToQuit)
+        #expect(state.isWaiting)
+        await clock.sleeping()
+        clock.advance(by: .seconds(3))
+        await Self.until { state.items.isEmpty }
+        #expect(quits.withLock { $0 } == 0)
 
         setting(state, false)
         state.enqueue(folder.appending(path: "second.zip"))
         await Self.until { state.hasCompleted }
-        #expect(state.isWaitingToQuit)
+        #expect(state.isWaiting)
         await clock.sleeping()
         clock.advance(by: .seconds(3))
         var quitsTold = quit.makeAsyncIterator()
         await quitsTold.next()
+        #expect(state.items.count == 1)
+    }
+
+    /// With "Quit app" off, the queue empties once the wait after its extractions is over, and the
+    /// window then shows what it shows empty, to drop more on. A failure stays, for its error to
+    /// be read.
+    @Test
+    func emptiesOnceEveryArchiveIsExtracted() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clock = TestClock()
+        let quits = Mutex(0)
+        let state = ArchivesState(
+            store: try Self.store(in: folder), clock: clock, terminate: { quits.withLock { $0 += 1 } },
+            extract: { url, _, _, _ in
+                url.lastPathComponent == "failing.zip"
+                    ? .failure(.archive(.encrypted)) : .success(url.deletingPathExtension())
+            })
+
+        state.enqueue([folder.appending(path: "first.zip"), folder.appending(path: "second.zip")])
+        await Self.until { state.hasCompleted }
+        #expect(state.isWaiting)
+        await clock.sleeping()
+        clock.advance(by: .seconds(3) - .nanoseconds(1))
+        #expect(clock.sleepers == 1)
+        #expect(state.items.count == 2)
+        clock.advance(by: .nanoseconds(1))
+        await Self.until { state.items.isEmpty }
+        #expect(!state.isWaiting)
+        #expect(quits.withLock { $0 } == 0)
+
+        state.enqueue([folder.appending(path: "third.zip"), folder.appending(path: "failing.zip")])
+        await Self.until { state.hasCompleted }
+        #expect(state.hasErrors)
+        #expect(!state.isWaiting)
+        #expect(clock.sleepers == 0)
+        #expect(state.items.count == 2)
     }
 
     /// Stopping, as the app quits, cancels what's extracting, starts nothing more, and says it's
@@ -1326,6 +1373,89 @@ struct MainWindowTests {
         #expect(window.frame.minX == low.minX)
         #expect(window.frame.minY == screen.minY + MainWindow.margin)
         #expect(window.contentLayoutRect.height == 400)
+    }
+
+    /// As the queue empties, the window takes the size it was last left at empty, its top left
+    /// where it is, and where its user leaves it is remembered again.
+    @Test
+    func showsTheEmptyWindowAgainWhereItIs() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let screen = NSScreen.screens[0].visibleFrame
+        window.orderFront(nil)
+        let placement = MainWindow(store: store)
+        placement.attach(window, isEmpty: true)
+        let left = CGRect(x: screen.minX + 120, y: screen.minY + 300, width: 320, height: 280)
+        window.setFrame(left, display: false)
+        await Self.settle()
+        placement.showQueue(from: .window)
+        let moved = window.frame.offsetBy(dx: 200, dy: -100)
+        window.setFrame(moved, display: false)
+        await Self.settle()
+
+        placement.showEmpty()
+        #expect(
+            window.frame == CGRect(x: moved.minX, y: moved.maxY - left.height, width: left.width, height: left.height))
+        #expect(Self.saved(store) == left)
+
+        let leftAgain = window.frame.offsetBy(dx: -50, dy: 20)
+        window.setFrame(leftAgain, display: false)
+        await Self.settle()
+        #expect(Self.saved(store) == leftAgain)
+    }
+
+    /// Never left empty, the window takes the size it first opens at, with room for the update
+    /// bar while one shows: at the top right, it stays there.
+    @Test
+    func showsTheEmptyWindowAgainAtItsFirstSize() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { true })
+        placement.attach(window, isEmpty: false)
+        await placement.setUpdateBar(height: UpdateBar.height)
+        let queued = window.frame
+
+        placement.showEmpty()
+        let first = window.frameRect(forContentRect: CGRect(origin: .zero, size: MainWindow.emptySize)).size
+        #expect(
+            window.frame
+                == CGRect(
+                    x: queued.minX, y: queued.maxY - first.height - UpdateBar.height, width: first.width,
+                    height: first.height + UpdateBar.height))
+        #expect(Self.saved(store) == nil)
+    }
+
+    /// The queue emptied as the window grows for an update near its screen's bottom, which
+    /// moves its top up, leaves its top where the growth takes it, not where it is on the way.
+    @Test
+    func showsTheEmptyWindowWhereItsGrowthTakesIt() async {
+        let (store, window, suite) = Self.make()
+        defer { Self.end(window, suite) }
+        let screen = NSScreen.screens[0].visibleFrame
+        window.orderFront(nil)
+        let placement = MainWindow(store: store, reducesMotion: { false })
+        placement.attach(window, isEmpty: true)
+        let left = CGRect(x: screen.minX + 120, y: screen.minY + MainWindow.margin, width: 320, height: 140)
+        window.setFrame(left, display: false)
+        await Self.settle()
+        placement.showQueue(from: .window)
+        let queued = window.frame
+
+        let growing = Task { await placement.setUpdateBar(height: UpdateBar.height) }
+        try? await Task.sleep(for: .milliseconds(50))
+        placement.showEmpty()
+        await growing.value
+        // Past where the animation would end.
+        try? await Task.sleep(for: .seconds(UpdateBar.duration))
+        // The growth keeps the bottom `margin` above the screen's, so it takes the top up.
+        let bottom = max(queued.maxY - queued.height - UpdateBar.height, screen.minY + MainWindow.margin)
+        let top = bottom + queued.height + UpdateBar.height
+        #expect(
+            window.frame
+                == CGRect(
+                    x: left.minX, y: top - left.height - UpdateBar.height, width: left.width,
+                    height: left.height + UpdateBar.height))
     }
 
     /// A queue taller than the screen takes the screen's height, `margin` from its top and

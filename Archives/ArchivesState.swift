@@ -50,32 +50,35 @@ class ArchivesState {
 
     @ObservationIgnored private let limit: Int
     @ObservationIgnored private let extract: Extract
-    @ObservationIgnored private let quitDelay: Duration
+    @ObservationIgnored private let doneDelay: Duration
     @ObservationIgnored private let clock: any Clock<Duration>
     @ObservationIgnored private let terminate: @MainActor () -> Void
     private var extracting = 0
     /// Each extraction's task, by its item, so stopping can cancel it.
     @ObservationIgnored private var tasks: [ArchiveItem.ID: Task<Void, Never>] = [:]
-    /// The wait before the app quits once its extractions are done, which an archive queued
-    /// meanwhile cancels.
-    @ObservationIgnored private var quitting: Task<Void, Never>?
+    /// The wait once every archive is extracted, before the app quits or the queue empties,
+    /// which an archive queued meanwhile cancels.
+    @ObservationIgnored private var waiting: Task<Void, Never>?
     /// Called once every extraction has stopped, when the queue was stopped: nothing more starts.
     @ObservationIgnored private var stopped: (@MainActor () -> Void)?
     @ObservationIgnored private var isStopping = false
     /// Whether Settings is open, where "Quit app" may be turned off: the app doesn't quit after
-    /// its extractions while it is. Settings tells it as it opens and closes.
+    /// its extractions while it is, and the queue empties instead. Settings tells it as it opens
+    /// and closes.
     @ObservationIgnored var isSettingsOpen = false
     /// Whether an update shows at the bottom of the main window, such as one found or ready to
-    /// install: the app doesn't quit after its extractions while one does, so it stays.
+    /// install: the app doesn't quit after its extractions while one does, so it stays, and the
+    /// queue empties instead.
     @ObservationIgnored var isUpdateShown = false
 
     /// A queue that reads its settings from `store`, the app's by default, extracts up to
-    /// `limit` archives at once, and extracts each with `extract`. With "Quit app" on, it calls
-    /// `terminate` `quitDelay` after its archives are all extracted, by `clock`: tests move it.
+    /// `limit` archives at once, and extracts each with `extract`. `doneDelay` after its archives
+    /// are all extracted, by `clock`, which tests move, it calls `terminate` with "Quit app" on,
+    /// and otherwise empties.
     init(
         store: UserDefaults? = nil,
         limit: Int = ArchivesState.extractionLimit,
-        quitDelay: Duration = .seconds(3),
+        doneDelay: Duration = .seconds(3),
         clock: any Clock<Duration> = ContinuousClock(),
         terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) },
         extract: @escaping Extract = {
@@ -90,7 +93,7 @@ class ArchivesState {
         _quitAfterExtraction = AppStorage(Preferences.quitAfterExtraction, store: store)
         _folderForSingleFile = AppStorage(Preferences.folderForSingleFile, store: store)
         self.limit = max(1, limit)
-        self.quitDelay = quitDelay
+        self.doneDelay = doneDelay
         self.clock = clock
         self.terminate = terminate
         self.extract = extract
@@ -127,10 +130,10 @@ class ArchivesState {
             }
     }
 
-    /// Whether the app waits to quit: its extractions are done, and it quits once the wait is
-    /// over, unless an archive is queued meanwhile.
-    var isWaitingToQuit: Bool {
-        quitting != nil
+    /// Whether the queue waits once every archive is extracted: when the wait is over, the app
+    /// quits, or the queue empties, unless an archive is queued meanwhile.
+    var isWaiting: Bool {
+        waiting != nil
     }
 
     var hasErrors: Bool {
@@ -143,7 +146,8 @@ class ArchivesState {
     /// Queues the archive at `url`, from `source`, unless the queue is stopping, as the app quits.
     /// One waiting or extracting isn't queued twice; one that's done or failed is queued again,
     /// in place of what it was, as it may have been downloaded again, or what it extracted
-    /// removed. The app doesn't quit while it extracts: a wait to quit is cancelled.
+    /// removed. The app doesn't quit, nor the queue empty, while it extracts: a wait once every
+    /// archive is extracted is cancelled.
     func enqueue(_ url: URL, from source: ArchiveItem.Source = .elsewhere) {
         guard !isStopping else { return }
         guard ArchiveRegistry.isSupported(url: url) else { return }
@@ -152,8 +156,8 @@ class ArchivesState {
         }
         guard !isQueued else { return }
 
-        quitting?.cancel()
-        quitting = nil
+        waiting?.cancel()
+        waiting = nil
         items.removeAll { $0.url == url }
         items.append(ArchiveItem(url: url, status: .pending, source: source))
         processQueue()
@@ -170,8 +174,8 @@ class ArchivesState {
     /// every extraction has ended, and its helper with it, having quarantined what it wrote.
     func stop(then done: @escaping @MainActor () -> Void) {
         isStopping = true
-        quitting?.cancel()
-        quitting = nil
+        waiting?.cancel()
+        waiting = nil
         for index in items.indices where items[index].status == .pending {
             items[index].status = .error("Not extracted, as the app quit.")
         }
@@ -246,29 +250,40 @@ class ArchivesState {
         items[index].progress = max(items[index].progress ?? 0, fraction)
     }
 
-    /// Whether the app quits once its extractions are done: they all succeeded, Settings, where
-    /// "Quit app" may be turned off, isn't open, and no update shows.
-    private var shouldQuit: Bool {
-        quitAfterExtraction && extracting == 0 && hasCompleted && !hasErrors
-            && !isSettingsOpen && !isUpdateShown
+    /// Whether every archive is extracted: none extracts or waits, and none failed. A failure
+    /// stays, for its error to be read.
+    private var isDone: Bool {
+        extracting == 0 && hasCompleted && !hasErrors
     }
 
-    /// Quits the app after a wait, which an archive queued meanwhile cancels, if it still should.
+    /// Whether the app quits once the wait after its extractions is over: "Quit app" is on,
+    /// Settings, where it may be turned off, isn't open, and no update shows.
+    private var shouldQuit: Bool {
+        quitAfterExtraction && !isSettingsOpen && !isUpdateShown
+    }
+
+    /// Once every archive is extracted, quits the app after a wait, or empties the queue, as the
+    /// window then shows what it shows empty. An archive queued meanwhile cancels the wait.
     private func didProcessQueue() {
-        guard shouldQuit else {
+        guard isDone else {
             return
         }
 
-        quitting?.cancel()
-        quitting = Task {
-            try? await clock.sleep(for: quitDelay)
+        waiting?.cancel()
+        waiting = Task {
+            try? await clock.sleep(for: doneDelay)
             // Cancelled, it's no longer the wait: one queued since has taken its place, or none.
             guard !Task.isCancelled else {
                 return
             }
-            quitting = nil
+            waiting = nil
+            guard isDone else {
+                return
+            }
             if shouldQuit {
                 terminate()
+            } else {
+                items.removeAll()
             }
         }
     }

@@ -9,9 +9,10 @@ import SwiftUI
 /// queue's height. Opened from Finder, they put it at the top right of the active screen, the
 /// one with the pointer, out of the way of what's on the screen. Dropped on it, or chosen in its
 /// open panel, they leave its top left where it is. It then grows and shrinks with the queue, its
-/// top where it is, no taller than its screen. Where it goes after that isn't remembered: the
-/// queue isn't emptied until the app quits. Only where the user moves it is remembered, not where
-/// it's placed as it opens.
+/// top where it is, no taller than its screen. Where it goes after that isn't remembered until
+/// the queue empties, once its archives are all extracted and the app stays open: the window
+/// then takes the size it was last left at empty, or its first, its top left where it is. Only
+/// where the user moves it is remembered, not where it's placed.
 ///
 /// As an update shows, the window grows at its bottom for the bar it shows in, animated, its top
 /// where it is, and it shrinks back as the update goes. Where it's left is remembered without the
@@ -104,6 +105,23 @@ final class MainWindow {
                 let frame = queueFrame(of: window, at: resizeTarget ?? window.frame, on: screen)
                 place(CGRect(x: frame.minX, y: frame.minY, width: width, height: frame.height))
         }
+    }
+
+    /// Makes the window as it is empty, as the queue empties: the size it was last left at empty,
+    /// or the one it first opens at, with room for the update bar while one shows, its top left
+    /// where it is, moved onto its screen wherever it's off it. Where it's left is remembered
+    /// again.
+    func showEmpty() {
+        guard !isEmpty, let window else { return }
+        isEmpty = true
+        // From where an animation that runs takes it, not where it's on the way.
+        let top = resizeTarget ?? window.frame
+        let size =
+            savedFrame?.size ?? window.frameRect(forContentRect: CGRect(origin: .zero, size: Self.emptySize)).size
+        let frame = withUpdateBar(
+            CGRect(x: top.minX, y: top.maxY - size.height, width: size.width, height: size.height))
+        let screens = [(window.screen ?? NSScreen.main)?.visibleFrame].compactMap { $0 }
+        place(Self.fitted(frame, onto: screens, minimum: minimumFrame(of: window)))
     }
 
     /// Takes the height the queue takes below the title bar, `height`, as it changes: as archives

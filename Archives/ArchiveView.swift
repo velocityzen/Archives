@@ -45,8 +45,10 @@ struct ArchiveView: View {
                 if state.items.isEmpty {
                     idleView
                 } else {
+                    // Below the title bar; alone, as far above the bottom, in the middle of the
+                    // window, as the empty window's words are.
                     queueView
-                        .safeAreaPadding(.top, Self.titleBarHeight)
+                        .safeAreaPadding(state.hasMultiple ? .top : .vertical, Self.titleBarHeight)
                         .onChange(of: queueHeight, initial: true) { _, height in
                             onQueueHeight(height)
                         }
@@ -193,11 +195,12 @@ struct ArchiveView: View {
                     failedItemView(failure.item, message: failure.message)
                 } else if state.hasCompleted && !state.hasErrors {
                     // As far apart as a row's icon and name, which it lines up with above the list.
+                    // Alone, as large as the empty window's words; above the list, as a status is.
                     HStack(spacing: 12) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                         Text("All files extracted")
-                            .font(.caption)
+                            .font(state.hasMultiple ? .caption : .body)
                             .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal)

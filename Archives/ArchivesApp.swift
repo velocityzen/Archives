@@ -25,7 +25,12 @@ struct ArchivesApp: App {
                 onUpdateBar: { await mainWindow.setUpdateBar(height: $0) }
             )
             .background(WindowReader { mainWindow.attach($0, isEmpty: state.items.isEmpty) })
-            .onChange(of: state.items.map(\.id)) { old, _ in
+            .onChange(of: state.items.map(\.id)) { old, new in
+                // Emptied once every archive is extracted, as the app stays open.
+                guard !new.isEmpty else {
+                    mainWindow.showEmpty()
+                    return
+                }
                 // Archives queued: from Finder, the window goes out of the way of what's on the
                 // screen; dropped on it or chosen in its panel, it stays where it is.
                 let queued = state.items.filter { !old.contains($0.id) }

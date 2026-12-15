@@ -1427,6 +1427,36 @@ struct ProcessTests {
         }
         #expect(Disk.modificationTime(of: "dir", under: sandbox.destination) == 1_200_000_000)
     }
+
+    /// A helper started while an extraction in this process reads the umask, which sets it to 0
+    /// for a moment, gets the process's umask: a file it writes has its mode without the
+    /// umask's bits, not a mode that anyone can write.
+    @Test
+    func startsTheHelperWithTheUmask() async throws {
+        let sandbox = Sandbox()
+        let umask = Disk.umask()
+        let archive = sandbox.file("open.zip")
+        try ArchiveWriter.write(
+            [Entry(path: "open", kind: .file(Array("o".utf8)), permissions: 0o666)], format: .zip, to: archive)
+        // Reads the umask as extractions do, while the helpers start.
+        let reader = Task.detached {
+            while !Task.isCancelled { _ = LibArchive.umask() }
+        }
+
+        var modes: [Int?] = []
+        for index in 0..<16 {
+            let destination = sandbox.file("\(index)")
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let result = await ExtractionProcess.extract(
+                archive, as: .zip, into: destination, helper: TestExtractor.helper)
+            #expect(result.failure == nil)
+            modes.append(Disk.mode(of: "open", under: destination))
+        }
+        reader.cancel()
+        await reader.value
+
+        #expect(modes.allSatisfy { $0 == 0o666 & ~umask }, "\(modes.map { $0.map { String($0, radix: 8) } })")
+    }
 }
 
 /// When the app ends its helper, by the times it's told: half a second after it's cancelled,

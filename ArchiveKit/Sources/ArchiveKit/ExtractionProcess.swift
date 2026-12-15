@@ -532,7 +532,8 @@ public enum ExtractionProcess {
 
         /// Starts the helper with `input` as its standard input and `output` as its standard
         /// output, nothing else open, and an empty environment: the app's may load what it
-        /// shouldn't, as a test runner's does.
+        /// shouldn't, as a test runner's does. It's started under the umask lock, so it gets
+        /// the process's umask, not the 0 that an extraction in this process sets for a moment.
         private func spawn(input: Int32, output: Int32) -> Result<pid_t, ArchiveError> {
             var actions: posix_spawn_file_actions_t?
             posix_spawn_file_actions_init(&actions)
@@ -559,7 +560,9 @@ public enum ExtractionProcess {
             var environment: [UnsafeMutablePointer<CChar>?] = [nil]
 
             var process: pid_t = 0
-            let code = posix_spawn(&process, helper, &actions, &attributes, &argv, &environment)
+            let code = LibArchive.holdingTheUmask {
+                posix_spawn(&process, helper, &actions, &attributes, &argv, &environment)
+            }
             guard code == 0 else {
                 return .failure(.processEnded("Couldn't start \(helper): \(String(cString: strerror(code)))"))
             }

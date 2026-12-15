@@ -60,14 +60,14 @@ jobs:
 
       - name: The notes, release.md
         if: github.event_name == 'push'
-        uses: velocityzen/actions/release-notes@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/release-notes@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
 
   # Nothing's built or signed from workflows with a finding.
   zizmor:
     name: zizmor
     permissions:
       contents: read
-    uses: velocityzen/actions/.github/workflows/zizmor.yml@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+    uses: velocityzen/actions/.github/workflows/zizmor.yml@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
 
   build:
     name: Build, sign and notarize
@@ -91,19 +91,10 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
 
-      - name: Set the version
-        if: needs.notes.outputs.version != ''
-        env:
-          VERSION: ${{ needs.notes.outputs.version }}
-        run: |
-          sed -i '' -e "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $VERSION;/g" \
-            -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $VERSION;/g" \
-            "$PROJECT/project.pbxproj"
-
       # Whether each secret is set, never its value: one missing is named
       # before anything's built.
       - name: The signing secrets
-        uses: velocityzen/actions/signing-secrets@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/signing-secrets@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           developer-id-p12: ${{ secrets.DEVELOPER_ID_P12 != '' }}
           developer-id-p12-password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD != '' }}
@@ -115,69 +106,45 @@ jobs:
       # In a keychain of its own, which xcodebuild finds and the job deletes.
       - name: The certificate
         id: keychain
-        uses: velocityzen/actions/macos-keychain@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/macos-keychain@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           p12: ${{ secrets.DEVELOPER_ID_P12 }}
           password: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
 
-      # Signed with the Developer ID as it's built, Sparkle's helpers too.
-      - name: Archive
-        run: |
-          xcodebuild archive \
-            -project "$PROJECT" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -destination "generic/platform=macOS" \
-            -archivePath "$RUNNER_TEMP/archive.xcarchive" \
-            DEVELOPMENT_TEAM="$TEAM_ID" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Developer ID Application" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
-            OTHER_CODE_SIGN_FLAGS="--timestamp"
-
-      - name: Export
-        run: |
-          cat >"$RUNNER_TEMP/ExportOptions.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>method</key>
-              <string>developer-id</string>
-              <key>teamID</key>
-              <string>$TEAM_ID</string>
-              <key>signingStyle</key>
-              <string>manual</string>
-              <key>signingCertificate</key>
-              <string>Developer ID Application</string>
-          </dict>
-          </plist>
-          PLIST
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/archive.xcarchive" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+      # Signed with the Developer ID as it's built, Sparkle's helpers too, and
+      # exported for developer-id. A tag's version goes in as build settings;
+      # run by hand, the project's stays.
+      - name: Archive and export
+        id: app
+        uses: velocityzen/actions/xcode-archive@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
+        with:
+          project: ${{ env.PROJECT }}
+          scheme: ${{ env.SCHEME }}
+          team-id: ${{ env.TEAM_ID }}
+          version: ${{ needs.notes.outputs.version }}
+          build-settings: |
+            PROVISIONING_PROFILE_SPECIFIER=
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
 
       # NOTARY_KEY is the .p8's text, or the .p8 in base64.
       - name: Notarize and staple the app
-        uses: velocityzen/actions/notarize@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/notarize@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
-          path: ${{ runner.temp }}/export/Archives.app
+          path: ${{ steps.app.outputs.app }}
           key: ${{ secrets.NOTARY_KEY }}
           key-id: ${{ secrets.NOTARY_KEY_ID }}
           issuer: ${{ secrets.NOTARY_ISSUER }}
 
       - name: The DMG
         id: dmg
-        uses: velocityzen/actions/dmg@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/dmg@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
-          app: ${{ runner.temp }}/export/Archives.app
+          app: ${{ steps.app.outputs.app }}
           background: Assets/background@2x.png
 
       # With the Developer ID alone: the hardened runtime is an app's.
       - name: Sign the DMG
-        uses: velocityzen/actions/codesign@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/codesign@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           paths: ${{ steps.dmg.outputs.path }}
           identity: ${{ steps.keychain.outputs.identity }}
@@ -185,7 +152,7 @@ jobs:
           options: ""
 
       - name: Notarize and staple the DMG
-        uses: velocityzen/actions/notarize@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/notarize@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           path: ${{ steps.dmg.outputs.path }}
           key: ${{ secrets.NOTARY_KEY }}
@@ -202,11 +169,11 @@ jobs:
       # versions and minimum macOS go in its appcast item.
       - name: Sign the update for Sparkle
         id: sparkle
-        uses: velocityzen/actions/sparkle-sign@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/sparkle-sign@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           path: ${{ steps.dmg.outputs.path }}
           private-key: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          app: ${{ runner.temp }}/export/Archives.app
+          app: ${{ steps.app.outputs.app }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -241,7 +208,7 @@ jobs:
 
       # Tagged X.Y.Z on the commit built, as Archives' releases are.
       - name: The release
-        uses: velocityzen/actions/github-release@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/github-release@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           tag: ${{ needs.notes.outputs.version }}
           target: ${{ github.sha }}
@@ -266,7 +233,7 @@ jobs:
           git add "$PROJECT/project.pbxproj"
 
       - name: The appcast, on main
-        uses: velocityzen/actions/sparkle-appcast@e70290b4c3e1652bc2a3fecee3c386303fc5c656 # v1.3.0
+        uses: velocityzen/actions/sparkle-appcast@306cf89815ab5b567604004a6019536aec1059bc # v1.4.0
         with:
           url: https://github.com/${{ github.repository }}/releases/download/${{ needs.notes.outputs.version }}/Archives.dmg
           signature: ${{ needs.build.outputs.signature }}

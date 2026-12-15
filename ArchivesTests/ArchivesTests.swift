@@ -1567,8 +1567,6 @@ struct MainWindowTests {
             height: frame.height + UpdateBar.height)
     }
 
-    /// The heights a window takes, as it posts them.
-    @MainActor
     /// How `change` moved the window: its frame just as the change started, and how long the
     /// change took.
     struct Watched {

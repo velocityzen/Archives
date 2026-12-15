@@ -19,20 +19,25 @@ brew install --cask velocityzen/tap/archives
 To install Archives from the releases page:
 
 1. Download `Archives.dmg` from the [latest release](https://github.com/velocityzen/Archives/releases/latest).
-2. Open `Archives.dmg`, and drag Archives to the Applications folder.
-3. Open Archives from the Applications folder.
+2. Open `Archives.dmg`.
+3. Drag Archives to the Applications folder.
+4. Open Archives from the Applications folder.
 
 ## Updates
 
-Archives looks for updates on its own. When it finds a new version, a pill at the bottom of its window shows the version, for example "Update Available: 0.2.0". Click the pill to read the release notes and to install the update. To look for an update now, choose Archives > Check for Updates…. In Settings, you can turn off the automatic checks and downloads.
+Archives looks for updates on its own. When it finds a new version, it shows the version in a pill (a small, rounded label) at the bottom of its window. For example, the pill says "Update Available: 0.2.0". Click the pill to read the release notes and to install the update. To look for an update now, choose Archives > Check for Updates….
 
-Because Archives updates itself, `brew upgrade` does not update it. To update Archives with Homebrew anyway, run:
+In Settings, you can turn off "Check for updates automatically" and "Download updates automatically".
+
+Because Archives updates itself, `brew upgrade` does not update it. To update Archives with Homebrew anyway, run this command in Terminal:
 
 ```bash
 brew upgrade --cask --greedy archives
 ```
 
 ## Supported Formats
+
+Archives extracts these formats:
 
 | Format | Extensions |
 |--------|------------|
@@ -48,31 +53,44 @@ brew upgrade --cask --greedy archives
 
 ## Extracting Archives
 
-To extract archives, drop them on the window. You can also click the empty window and choose them, or open them with Archives from Finder.
+To extract archives, do one of these steps:
 
-To extract an archive with a double-click, make Archives the default app for its format. In Finder, select the archive and choose File > Get Info. Under "Open with", choose Archives, then click Change All.
+- Drop the archives on the window of Archives.
+- Click the empty window to choose the archives.
+- In Finder, open the archives with Archives.
+
+To extract an archive with a double-click, make Archives the default app for its format:
+
+1. In Finder, select an archive of that format.
+2. Choose File > Get Info.
+3. Under "Open with", choose Archives.
+4. Click Change All.
 
 If an archive holds several items, Archives extracts them into a new folder next to the archive. The folder has the name of the archive without its extension. If an archive holds a single folder, Archives puts that folder next to the archive, with no new folder around it. A single file also goes next to the archive, unless "New folder for a single file" is on in Settings.
 
 If you drop several archives together, Archives extracts them at the same time. The number of extractions at one time is at most the number of cores in the Mac, minus one.
 
-When all the archives extract with no errors, Archives quits after 3 seconds. To keep it open, turn off "Quit app" in Settings. Archives does not quit while Settings is open or while it shows an update. To move each archive to the Trash after it extracts, turn on "Move archive to Trash".
+When all the archives extract with no errors, Archives quits after 3 seconds. To keep it open, turn off "Quit app" in Settings. Archives does not quit while Settings is open or while it shows an update.
 
-Quarantine is the macOS flag that makes Gatekeeper examine a downloaded file. If an archive is quarantined, Archives also quarantines each item that it extracts from it. An entry (one item in an archive) can try to write outside the destination folder through `..` or a symlink. If an entry does this, the extraction stops.
+To move each archive to the Trash after it extracts with no errors, turn on "Move archive to Trash" in Settings.
+
+Quarantine is the macOS flag that makes Gatekeeper examine a downloaded file. If an archive is quarantined, Archives also quarantines each item that it extracts from it.
+
+An entry (one item in an archive) can try to write outside the destination folder. It can do this with `..` in its path, or through a symlink (a link to another path). If an entry does this, the extraction stops.
 
 ## Support
 
-To ask a question or report a problem, use the [support form](https://2dubs.com/support?app=Archives). The Help menu of the app opens it too. Archives follows the [privacy policy on 2dubs.com](https://2dubs.com/privacy-policy).
+To ask a question or report a problem, use the [support form](https://2dubs.com/support?app=Archives). You can also open the form from the Help menu of Archives. Archives follows the [privacy policy on 2dubs.com](https://2dubs.com/privacy-policy).
 
 ## Building
 
 To build Archives, you need macOS 27 and Xcode 27. Open `Archives.xcodeproj` in Xcode. Then build the `Archives` scheme.
 
-ArchiveKit, the Swift package in `ArchiveKit/`, extracts the archives. [ArchiveKit/README.md](ArchiveKit/README.md) tells you how it extracts, and how to test and benchmark it.
+ArchiveKit is the Swift package in `ArchiveKit/` that extracts the archives. [ArchiveKit/README.md](ArchiveKit/README.md) tells you how ArchiveKit extracts. It also tells you how to test ArchiveKit and how to measure its performance.
 
 ## Adding New File Formats
 
-You can add a format that libarchive reads. You need the extensions of the format and its content type (the uniform type identifier that macOS uses for a file type). Then do the two steps below.
+You can add a format that libarchive reads. You need the extensions of the format and its content type (the uniform type identifier that macOS uses for a file type). Then do these two steps.
 
 ### 1. Add it to `ArchiveFormat`
 
@@ -92,7 +110,7 @@ ArchiveKit gives a file the format with the longest extension that matches the e
 
 ### 2. Update `Info.plist`
 
-Add a document type entry for the format to `Info.plist`. The tests of the app make sure that `Info.plist` opens the content types of the formats in `ArchiveFormat.all`, and no other content types. They also compare the extensions.
+In `Archives/Info.plist`, add an entry for the format to `CFBundleDocumentTypes`:
 
 ```xml
 <dict>
@@ -109,7 +127,7 @@ Add a document type entry for the format to `Info.plist`. The tests of the app m
 </dict>
 ```
 
-If macOS does not define the content type, also add a `UTImportedTypeDeclarations` entry:
+If macOS does not define the content type, also add an entry for it to `UTImportedTypeDeclarations`:
 
 ```xml
 <dict>
@@ -135,6 +153,8 @@ If macOS does not define the content type, also add a `UTImportedTypeDeclaration
 </dict>
 ```
 
+The tests of the app make sure that `CFBundleDocumentTypes` lists the content types of the formats in `ArchiveFormat.all`, and no other content types. The tests also make sure that each entry in `UTImportedTypeDeclarations` has the extensions of its format.
+
 ## License
 
-MIT
+Archives uses the MIT license.

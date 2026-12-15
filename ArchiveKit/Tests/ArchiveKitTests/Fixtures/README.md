@@ -1,6 +1,6 @@
 # Fixtures
 
-These archives come from the test suite of libarchive v3.7.4, which is the version that macOS includes. They are the `libarchive/test/test_read_format_*` files, decoded from the `.uu` files that libarchive keeps them in. The archives belong to libarchive. Their license is the BSD 2-clause license of libarchive, in `Sources/CArchive/COPYING`.
+This folder holds the archives that FixtureTests extracts. These archives come from the test suite of libarchive v3.7.4, which is the version that macOS includes. They are the `libarchive/test/test_read_format_*` files, decoded from the `.uu` files that libarchive keeps them in. The archives belong to libarchive. Their license is the BSD 2-clause license of libarchive, in `ArchiveKit/Sources/CArchive/COPYING`.
 
 The archives contain data that no tool on a Mac writes:
 
@@ -11,4 +11,4 @@ The archives contain data that no tool on a Mac writes:
 
 FixtureTests makes sure that the archives with known contents extract to those contents. It also makes sure that ArchiveKit extracts each archive as macOS `tar` extracts it.
 
-FixtureTests does not compare `test_read_format_rar5_bad_window_sz_in_mltarc_file.rar` with `tar`, because macOS `tar` never finishes it. libarchive reads one entry with no name after another from this archive, without end, and `tar` skips each one. ArchiveKit stops at the first entry that it cannot read. FixtureTests makes sure that this extraction fails as unreadable.
+FixtureTests does not compare `test_read_format_rar5_bad_window_sz_in_mltarc_file.rar` with `tar`, because macOS `tar` never finishes it. From this archive, libarchive reads entries with no name, without end, and `tar` skips each of them. ArchiveKit stops at the first entry that it cannot read. FixtureTests makes sure that this extraction fails as unreadable.

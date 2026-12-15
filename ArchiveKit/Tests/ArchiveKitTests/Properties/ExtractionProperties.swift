@@ -222,8 +222,9 @@ struct ExtractionProperties {
     /// macOS's tar extracts it, on the same libarchive: both succeed, with the same items, of
     /// the same modes and link counts, or both fail. Where ArchiveKit means to differ, it's held
     /// to what it says it does: a folder gets its last entry's mode, even one after what's in
-    /// it, where tar gives it its first entry's, and none after what's in it; and a hard link
-    /// to itself is left as it is.
+    /// it, where tar gives it its first entry's, and none after what's in it; a hard link to
+    /// itself is left as it is; and a folder entry replaces a symlink at its path at any depth,
+    /// where tar replaces one only at the archive's top level.
     @Test
     func extractsOverlappingEntriesAsTarDoes() async throws {
         try await property { tc in
@@ -232,8 +233,19 @@ struct ExtractionProperties {
             let symlinks = try #draw(.bool(), from: tc)
             // Zip holds no hard links.
             let hardlinks = format == .zip ? false : try tc.draw(.bool(), named: "hardlinks")
-            let entries = try #draw(
+            var entries = try #draw(
                 .array(of: Self.overlapping(symlinks: symlinks, hardlinks: hardlinks), count: 1...8), from: tc)
+            // A folder entry at a symlink's path, after it, which the draws above seldom make
+            // below the archive's top level.
+            let symlinkIndices = entries.indices.filter {
+                if case .symlink = entries[$0].kind { true } else { false }
+            }
+            if !symlinkIndices.isEmpty, try tc.draw(.bool(), named: "folderAtASymlink") {
+                let symlink = try tc.draw(.element(of: symlinkIndices), named: "symlink")
+                let at = try tc.draw(.int(in: (symlink + 1)...entries.count), named: "at")
+                let folderMode = try tc.draw(.optional(FinishProperties.folderMode), named: "folderMode")
+                entries.insert(Entry(path: entries[symlink].path, kind: .directory, permissions: folderMode), at: at)
+            }
             if Set(entries.map(\.path)).count < entries.count {
                 try tc.event("a path written again")
             }
@@ -241,27 +253,54 @@ struct ExtractionProperties {
             if entries.contains(where: { $0.kind == .directory && ($0.permissions ?? 0o755) & 0o500 != 0o500 }) {
                 try tc.event("a folder its owner can't read or enter")
             }
-            let symlinked = entries.enumerated().contains { index, entry in
-                entry.kind == .directory
-                    && entries[..<index].contains {
-                        if case .symlink = $0.kind { $0.path == entry.path } else { false }
+            // Whether a symlink is at the path of the folder entry at `index` as it's extracted:
+            // the last entry at that path made one, and no entry above it since replaced a
+            // folder it's in. A folder entry above it keeps what's in the folder, and a hard
+            // link to itself, which is left as it is, changes nothing.
+            func symlinked(_ index: Int) -> Bool {
+                let path = entries[index].path
+                guard entries[index].kind == .directory else {
+                    return false
+                }
+                for earlier in entries[..<index].reversed() {
+                    if case .hardlink(let target) = earlier.kind, target == earlier.path {
+                        continue
                     }
+                    if earlier.path == path {
+                        if case .symlink = earlier.kind { return true } else { return false }
+                    }
+                    if path.hasPrefix(earlier.path + "/"), earlier.kind != .directory {
+                        return false
+                    }
+                }
+                return false
             }
-            if symlinked { try tc.event("a folder entry after a symlink at its path") }
+            let replaced = entries.indices.filter(symlinked)
+            if !replaced.isEmpty { try tc.event("a folder entry after a symlink at its path") }
+            if replaced.contains(where: { entries[$0].path.contains("/") }) {
+                try tc.event("a folder entry after a symlink at its path below the top")
+            }
 
             // A link to itself is left as it is, where tar removes what's there and fails. So
             // tar is given the archive without it, or, with nothing at its path yet, with a link
-            // to nothing there, which both fail.
-            let forTar = entries.enumerated().compactMap { index, entry -> Entry? in
+            // to nothing there, which both fail. A folder entry replaces a symlink at its path,
+            // where tar keeps one below the archive's top level, and fails what's written in the
+            // folder through it. So tar is given a file there first: it replaces a symlink with
+            // a file at any depth, and the file with the folder.
+            let forTar = entries.enumerated().flatMap { index, entry -> [Entry] in
+                if replaced.contains(index) {
+                    return [Entry(path: entry.path, kind: .file([])), entry]
+                }
                 guard case .hardlink(let target) = entry.kind, target == entry.path else {
-                    return entry
+                    return [entry]
                 }
                 let made = entries[..<index].contains { $0.path == entry.path || $0.path.hasPrefix(entry.path + "/") }
-                return made ? nil : Entry(path: entry.path, kind: .hardlink("missing"))
+                return made ? [] : [Entry(path: entry.path, kind: .hardlink("missing"))]
             }
-            if forTar != entries {
-                try tc.event("a link to itself")
+            let linksToItself = entries.contains {
+                if case .hardlink(let target) = $0.kind { target == $0.path } else { false }
             }
+            if linksToItself { try tc.event("a link to itself") }
 
             let sandbox = Sandbox()
             let archive = sandbox.file("overlapping")

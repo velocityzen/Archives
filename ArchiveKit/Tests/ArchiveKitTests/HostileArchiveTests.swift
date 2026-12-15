@@ -127,6 +127,30 @@ struct HostileArchiveTests {
         #expect(Disk.items(under: sandbox.outsideFolder) == outside)
     }
 
+    /// A folder entry at an earlier symlink's path below the archive's top level replaces the
+    /// symlink with a folder too, and what's under the folder is written in it, where tar keeps
+    /// the symlink and fails what's under it, "Cannot extract through symlink".
+    @Test
+    func replacesASymlinkBelowTheTopWithAFolder() async throws {
+        let sandbox = Sandbox()
+
+        try await extract(
+            [
+                Entry(path: "x/b", kind: .directory),
+                Entry(path: "x/a", kind: .symlink("b")),
+                Entry(path: "x/a", kind: .directory),
+                Entry(path: "x/a/f", kind: .file(Array("f".utf8))),
+            ], in: sandbox
+        ).get()
+
+        #expect(
+            Disk.items(under: sandbox.destination) == [
+                Item(path: "x", kind: .directory), Item(path: "x/a", kind: .directory),
+                Item(path: "x/b", kind: .directory),
+                Item(path: "x/a/f", kind: .file(contents: Array("f".utf8), executable: false)),
+            ])
+    }
+
     /// A folder entry through an earlier symlink out of the destination fails, and what's where
     /// it names is left as it is, a symlink there too: only a symlink in the destination is
     /// replaced by a folder.

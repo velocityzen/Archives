@@ -6,9 +6,31 @@
 
 Archives is a macOS app that extracts archives. It extracts every format with the libarchive library that macOS includes, so you do not install anything.
 
-## Download
+## Install
 
-Download the [latest DMG from the GitHub releases page](https://github.com/velocityzen/Archives/releases/latest/download/Archives.dmg). Archives checks for updates and shows a new version in its window. In Settings, you can turn off the automatic checks and downloads.
+Archives runs on macOS 27 or later. You can install it with Homebrew or from the GitHub releases page.
+
+To install Archives with [Homebrew](https://brew.sh), run this command in Terminal:
+
+```bash
+brew install --cask velocityzen/tap/archives
+```
+
+To install Archives from the releases page:
+
+1. Download `Archives.dmg` from the [latest release](https://github.com/velocityzen/Archives/releases/latest).
+2. Open `Archives.dmg`, and drag Archives to the Applications folder.
+3. Open Archives from the Applications folder.
+
+## Updates
+
+Archives looks for updates on its own. When it finds a new version, a pill at the bottom of its window shows the version, for example "Update Available: 0.2.0". Click the pill to read the release notes and to install the update. To look for an update now, choose Archives > Check for Updates…. In Settings, you can turn off the automatic checks and downloads.
+
+Because Archives updates itself, `brew upgrade` does not update it. To update Archives with Homebrew anyway, run:
+
+```bash
+brew upgrade --cask --greedy archives
+```
 
 ## Supported Formats
 

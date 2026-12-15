@@ -52,6 +52,13 @@ enum LibArchive {
         }
     }
 
+    /// Runs `body` while no writer is made, no header written and the umask not read, each of
+    /// which sets the umask to 0 for a moment. A process spawned in `body` gets the process's
+    /// umask.
+    static func holdingTheUmask<T: Sendable, E: Error>(_ body: () throws(E) -> T) throws(E) -> T {
+        try umaskLock.withLock { _ throws(E) -> T in try body() }
+    }
+
     /// Writes `entry`'s header with `writer`, which makes the item for it, with the options of
     /// what it is: see ``options`` and ``folderOptions``.
     static func writeHeader(_ writer: OpaquePointer, _ entry: OpaquePointer) -> Int32 {

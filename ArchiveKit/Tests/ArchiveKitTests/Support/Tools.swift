@@ -1,9 +1,10 @@
-import ArchiveKit
+@testable import ArchiveKit
 import Foundation
 import Synchronization
 import Testing
 
-/// Runs a tool macOS has, such as ditto or tar, and returns its exit status.
+/// Runs a tool macOS has, such as ditto or tar, and returns its exit status. It's spawned with
+/// the process's umask, not the 0 that an extraction in another test sets for a moment.
 @discardableResult
 func shell(
     _ path: String,
@@ -16,7 +17,7 @@ func shell(
     process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
-    try process.run()
+    try LibArchive.holdingTheUmask { () throws -> Void in try process.run() }
     process.waitUntilExit()
     return process.terminationStatus
 }

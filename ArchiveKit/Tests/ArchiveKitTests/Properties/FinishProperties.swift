@@ -371,9 +371,12 @@ struct FinishProperties {
             // Read before the identities: the walk lets the owner enter every folder it reads.
             let attributes = Disk.attributes(openingUnder: destination)
             var byIdentity: [[UInt64]: Disk.Attributes] = [:]
+            var unidentified: [String] = []
             for (path, item) in attributes {
                 if let identity = Disk.identity(of: path, under: destination) {
                     byIdentity[identity] = item
+                } else {
+                    unidentified.append(path)
                 }
             }
             // Each folder's last entry, as libarchive reads them, by the folder its spelling
@@ -382,14 +385,25 @@ struct FinishProperties {
             for entry in ArchiveWriter.entries(of: archive) where entry.isFolder {
                 if let identity = Disk.identity(of: entry.path, under: destination) {
                     last[identity] = entry
+                } else {
+                    unidentified.append(entry.path)
                 }
             }
+            #expect(unidentified.isEmpty, "Paths not found by device and inode: \(unidentified.sorted())")
             if last.values.contains(where: { $0.modified != nil }) {
                 try tc.event("a folder whose last entry has a time")
             }
             let umask = Disk.umask()
-            let wrongModes = last.filter { byIdentity[$0.key]?.mode != $0.value.mode & ~umask }.values
-            #expect(wrongModes.map { "\($0.path) \(String($0.mode, radix: 8))" }.isEmpty)
+            let wrongModes = last.compactMap { identity, entry -> String? in
+                let expected = entry.mode & ~umask
+                let found = byIdentity[identity]?.mode
+                guard found != expected else {
+                    return nil
+                }
+                let octal = { (mode: Int) in String(mode, radix: 8) }
+                return "\(entry.path): \(octal(expected)) expected, \(found.map(octal) ?? "nothing") found"
+            }
+            #expect(wrongModes.isEmpty, "With the umask \(String(umask, radix: 8)): \(wrongModes.sorted())")
             let wrongTimes = last.filter { identity, entry in
                 entry.modified.map { byIdentity[identity]?.modified != $0 } ?? false
             }

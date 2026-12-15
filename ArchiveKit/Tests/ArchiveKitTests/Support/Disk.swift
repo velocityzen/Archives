@@ -1,3 +1,4 @@
+@testable import ArchiveKit
 import Darwin
 import Foundation
 
@@ -311,21 +312,11 @@ enum Disk {
         return at(relative, under: root) { folder, name in quarantine(name, in: folder) }
     }
 
-    /// The process's umask, from the mode a new file gets. Read as macOS reads it, by setting
-    /// it and setting it back, it could change what an extraction running at the same time
-    /// makes.
+    /// The process's umask, as ArchiveKit reads it: under the lock it holds whenever it, or
+    /// libarchive, sets the umask to 0 for a moment. The mode a new file gets isn't it, when
+    /// an extraction in another test reads the umask as the file is made.
     static func umask() -> Int {
-        let probe = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ArchiveKitTests-umask-\(UUID().uuidString)").path
-        let file = open(probe, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o777)
-        precondition(file >= 0, "Can't make \(probe): \(String(cString: strerror(errno)))")
-        defer {
-            close(file)
-            unlink(probe)
-        }
-        var status = stat()
-        fstat(file, &status)
-        return Int(~status.st_mode & 0o777)
+        Int(LibArchive.umask())
     }
 
     static func linkCount(_ url: URL) -> Int {
